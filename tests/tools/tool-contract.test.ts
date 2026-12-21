@@ -178,9 +178,9 @@ describe('declared-contract errors', () => {
       reason: 'invalid_state_code',
     },
     {
-      name: 'nps_get_park mixed-case code',
+      name: 'nps_get_park non-ASCII code',
       tool: npsGetPark,
-      args: { parkCode: ['Yose'] },
+      args: { parkCode: ['KATM'] },
       reason: 'invalid_park_code',
     },
     {
@@ -196,9 +196,9 @@ describe('declared-contract errors', () => {
       reason: 'invalid_state_code',
     },
     {
-      name: 'nps_find_campgrounds uppercase parkCode',
+      name: 'nps_find_campgrounds whitespace-only parkCode',
       tool: npsFindCampgrounds,
-      args: { parkCode: 'ZION' },
+      args: { parkCode: '   ' },
       reason: 'invalid_park_code',
     },
     {
@@ -232,9 +232,9 @@ describe('declared-contract errors', () => {
       reason: 'invalid_date',
     },
     {
-      name: 'nps_find_events uppercase parkCode',
+      name: 'nps_find_events empty parkCode token',
       tool: npsFindEvents,
-      args: { parkCode: 'YELL' },
+      args: { parkCode: 'yell,,mora' },
       reason: 'invalid_park_code',
     },
     {
@@ -335,6 +335,96 @@ describe('enrichment trailer', () => {
     http.reset();
     http.restore();
   });
+
+  it.each([npsGetAlerts, npsFindCampgrounds, npsFindEvents, npsGetActivities])(
+    '$name leaves an empty park filter out of state searches',
+    async (tool) => {
+      http.route({ match: /api\/v1\//, respond: Response.json({ total: '0', data: [] }) });
+      const result = await run(tool, { parkCode: '', stateCode: 'WA' });
+      expect(http.calls[0]!.request.url).not.toContain('parkCode');
+      expect(result.structuredContent).toMatchObject({
+        appliedFilters: tool === npsFindEvents ? 'stateCode=WA, dates=upcoming' : 'stateCode=WA',
+      });
+      expect(allText(result)).toContain('stateCode=WA');
+    },
+  );
+
+  it.each([npsGetAlerts, npsFindCampgrounds, npsFindEvents])(
+    '$name sends and echoes canonical codes even on an empty page',
+    async (tool) => {
+      http.route({ match: /api\/v1\//, respond: Response.json({ total: '1', data: [] }) });
+      const page = tool === npsFindEvents ? { pageNumber: 2, pageSize: 1 } : { start: 1, limit: 1 };
+      const result = await run(tool, { parkCode: ' MORA , YeLl ', ...page });
+      expect(http.calls[0]!.request.url).toContain('parkCode=mora,yell');
+      expect(result.structuredContent).toMatchObject({
+        appliedFilters: expect.stringContaining('parkCode=mora,yell'),
+        totalCount: 1,
+      });
+      expect(allText(result)).toContain('parkCode=mora,yell');
+    },
+  );
+
+  it('attributes a shared activity to the canonical requested park', async () => {
+    const relatedParks = [{ parkCode: 'yell' }, { parkCode: 'mora' }];
+    http.route({
+      match: /\/thingstodo\?/,
+      respond: Response.json({ total: '1', data: [{ id: 'a', title: 'Walk', relatedParks }] }),
+    });
+    const result = await run(npsGetActivities, { parkCode: ' MoRa ' });
+    expect(http.calls[0]!.request.url).toContain('parkCode=mora');
+    expect(result.structuredContent).toMatchObject({
+      appliedFilters: 'parkCode=mora',
+      activities: [{ parkCode: 'mora' }],
+    });
+    expect(allText(result)).toContain('**Park:** mora');
+    expect(allText(result)).toContain('parkCode=mora');
+  });
+
+  it('keeps request order and reports only unresolved codes in lowercase', async () => {
+    const park = { parkCode: 'mora', fullName: 'Mount Rainier National Park' };
+    http.route({ match: /\/parks\?/, respond: Response.json({ total: '1', data: [park] }) });
+    const result = await run(npsGetPark, { parkCode: [' MoRa ', 'ZZZZ'] });
+    expect(http.calls[0]!.request.url).toContain('parkCode=mora,zzzz');
+    expect(result.structuredContent).toMatchObject({
+      parks: [park],
+      requestedCount: 2,
+      returnedCount: 1,
+      missingCodes: ['zzzz'],
+      notice: expect.stringContaining('Codes not found: zzzz.'),
+    });
+    expect(allText(result)).toContain('Mount Rainier National Park (mora)');
+    expect(allText(result)).toContain('**Unresolved codes:** zzzz');
+    expect(allText(result)).toContain('Codes not found: zzzz.');
+  });
+
+  it('preserves duplicates at the ten-code cap and rejects eleven before fetching', async () => {
+    http.route({ match: /\/parks\?/, respond: Response.json({ total: '0', data: [] }) });
+    const parkCode = Array(10).fill(' ZzZz ');
+    const result = await run(npsGetPark, { parkCode });
+    expect(errorOf(result).data).toMatchObject({
+      reason: 'no_parks_found',
+      requestedCodes: Array(10).fill('zzzz'),
+    });
+    expect(allText(result)).toContain('no_parks_found');
+    expect(allText(result)).toContain('zzzz, zzzz');
+    expect(allText(result)).toContain('nps_find_parks');
+    const over = await run(npsGetPark, { parkCode: [...parkCode, 'mora'] });
+    expect(errorOf(over).data?.reason).toBe('invalid_arguments');
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it.each(['', ' ', 'abcd,efgh', 'KATM', 'M0RA', 'M ORA'])(
+    'identifies only the malformed array token "%s" before fetching',
+    async (code) => {
+      const result = await run(npsGetPark, { parkCode: [' MoRa ', code] });
+      expect(errorOf(result).data?.reason).toBe('invalid_park_code');
+      expect(errorOf(result).message).toContain(`"${code}"`);
+      expect(errorOf(result).message).not.toContain('MoRa');
+      expect(allText(result)).not.toContain('MoRa');
+      expect(allText(result)).toContain('nps_find_parks');
+      expect(http.calls).toHaveLength(0);
+    },
+  );
 
   it('renders totalCount as "N total" beside the labeled truncation fields', async () => {
     const alert = (id: string) => ({

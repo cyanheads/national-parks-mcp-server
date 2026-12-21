@@ -168,8 +168,8 @@ describe('nps_get_park', () => {
   describe('code validation on the client surfaces', () => {
     type ContractError = { code: number; message: string; data?: { reason?: string } };
 
-    it('rejects a mixed-case code as invalid_park_code with a recovery naming nps_find_parks', async () => {
-      const result = await runToolContract(npsGetPark, { parkCode: ['Yose'] });
+    it('rejects a short code as invalid_park_code with a recovery naming nps_find_parks', async () => {
+      const result = await runToolContract(npsGetPark, { parkCode: ['Yos'] });
 
       expect(result.isError).toBe(true);
       const error = (result.structuredContent as { error: ContractError }).error;
@@ -209,7 +209,7 @@ describe('nps_get_park', () => {
     it('advertises the code format in prose, not as a schema pattern', () => {
       const schema = JSON.stringify(npsGetPark.input.toJSONSchema());
       expect(schema).not.toContain('"pattern"');
-      expect(schema).toContain('4-letter lowercase code');
+      expect(schema).toContain('four ASCII letters in any case');
     });
   });
 

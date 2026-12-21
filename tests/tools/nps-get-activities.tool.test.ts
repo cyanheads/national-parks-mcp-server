@@ -164,7 +164,7 @@ describe('nps_get_activities', () => {
 
   describe('code validation on the client surfaces', () => {
     it.each([
-      ['a mixed-case code', { parkCode: 'Yose' }],
+      ['a blank code', { parkCode: '   ' }],
       ['a comma list', { parkCode: 'acad,yose' }],
     ])('rejects %s as invalid_park_code with a single-code recovery', async (_, args) => {
       const result = await runToolContract(npsGetActivities, args);
@@ -231,7 +231,7 @@ describe('nps_get_activities', () => {
     it('advertises the code formats in prose, not as schema patterns', () => {
       const schema = JSON.stringify(npsGetActivities.input.toJSONSchema());
       expect(schema).not.toContain('"pattern"');
-      expect(schema).toContain('single 4-letter lowercase park code');
+      expect(schema).toContain('single park code of four ASCII letters in any case');
       expect(schema).toContain('single two-letter state code');
     });
   });

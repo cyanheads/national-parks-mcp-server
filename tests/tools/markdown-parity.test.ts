@@ -146,7 +146,8 @@ describe('CommonMark data parity', () => {
   });
 
   it('preserves a declared failure message and recovery after CommonMark parsing', async () => {
-    const result = await runToolContract(npsGetPark, { parkCode: ['*bad*'] });
+    const result = await runToolContract(npsGetPark, { parkCode: [' MoRa ', '*bad*'] });
+    expect(JSON.stringify(result)).not.toContain('MoRa');
     const error = (
       result.structuredContent as {
         error: { message: string; data: { reason: string; recovery: { hint: string } } };

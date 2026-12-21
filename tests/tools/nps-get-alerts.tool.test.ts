@@ -472,8 +472,8 @@ describe('nps_get_alerts', () => {
    * way the production handler factory does.
    * ----------------------------------------------------------------------- */
 
-  it('rejects a non-lowercase parkCode with the declared recovery hint, before any upstream call', async () => {
-    const result = await runToolContract(npsGetAlerts, { parkCode: 'Yose' });
+  it('rejects an empty list element with the declared recovery hint, before any upstream call', async () => {
+    const result = await runToolContract(npsGetAlerts, { parkCode: 'Yose,' });
     expect(result.structuredContent).toMatchObject({
       error: {
         data: {

@@ -9,6 +9,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownImage, markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import { operatingHours, renderOperatingHours } from '@/mcp-server/tools/operating-hours.js';
+import { parseParkCode } from '@/mcp-server/tools/park-code.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
 
 export const npsGetPark = tool('nps_get_park', {
@@ -22,7 +23,7 @@ export const npsGetPark = tool('nps_get_park', {
       .min(1)
       .max(10)
       .describe(
-        'One to ten park codes per call, each a 4-letter lowercase code (e.g. "yose", "grca", "zion"). Get codes from nps_find_parks.',
+        'One to ten park codes, each four ASCII letters in any case (e.g. "YOSE", "grca"). Surrounding whitespace is ignored. Get codes from nps_find_parks.',
       ),
     fields: z
       .array(z.enum(['activities', 'topics', 'fees', 'hours', 'contacts', 'directions', 'images']))
@@ -36,7 +37,7 @@ export const npsGetPark = tool('nps_get_park', {
       .array(
         z
           .object({
-            parkCode: z.string().describe('Park code (echoes the request).'),
+            parkCode: z.string().describe('Lowercase park code.'),
             fullName: z.string().describe('Full official park name.'),
             designation: z
               .string()
@@ -191,9 +192,9 @@ export const npsGetPark = tool('nps_get_park', {
     {
       reason: 'invalid_park_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: "A parkCode element isn't 4 lowercase letters.",
+      when: "A parkCode element isn't four ASCII letters.",
       recovery:
-        'Provide each park code as a 4-letter lowercase code (e.g. "yose"). Look them up with nps_find_parks.',
+        'Provide each park code as four ASCII letters in any case (e.g. "yose"). Look them up with nps_find_parks.',
     },
     {
       reason: 'no_parks_found',
@@ -208,34 +209,38 @@ export const npsGetPark = tool('nps_get_park', {
     // Code-format validation runs HERE, not as a schema .regex(): a schema
     // rejection reaches the client as -32602 invalid_arguments with only the
     // pattern as its hint, so the declared reason and recovery never would (#12).
-    const malformed = input.parkCode.filter((c) => !/^[a-z]{4}$/.test(c));
+    const codes: string[] = [];
+    const malformed: string[] = [];
+    for (const raw of input.parkCode) {
+      const code = parseParkCode(raw);
+      if (code === null) malformed.push(raw);
+      else codes.push(code);
+    }
     if (malformed.length > 0) {
       throw ctx.fail(
         'invalid_park_code',
-        `parkCode ${malformed.map((c) => `"${c}"`).join(', ')} must be 4-letter lowercase code(s).`,
+        `parkCode ${malformed.map((c) => `"${c}"`).join(', ')} must contain four ASCII letters per code.`,
       );
     }
 
-    const parks = await getNpsService().getParks(input.parkCode, input.fields, ctx);
+    const parks = await getNpsService().getParks(codes, input.fields, ctx);
 
     if (parks.length === 0) {
-      throw ctx.fail('no_parks_found', `No parks resolved for ${input.parkCode.length} code(s).`, {
-        requestedCodes: input.parkCode,
+      throw ctx.fail('no_parks_found', `No parks resolved for ${codes.join(', ')}.`, {
+        requestedCodes: codes,
       });
     }
 
     const returnedCodes = new Set(parks.map((p) => p.parkCode));
-    const missing = input.parkCode.filter((c) => !returnedCodes.has(c));
+    const missing = codes.filter((c) => !returnedCodes.has(c));
 
-    ctx.enrich({ requestedCount: input.parkCode.length, returnedCount: parks.length });
+    ctx.enrich({ requestedCount: codes.length, returnedCount: parks.length });
     if (missing.length > 0) {
       ctx.enrich({ missingCodes: missing });
-      ctx.enrich.notice(
-        `Codes not found: ${missing.join(', ')}. Verify with nps_find_parks — codes are 4-letter lowercase like "yose".`,
-      );
+      ctx.enrich.notice(`Codes not found: ${missing.join(', ')}. Verify with nps_find_parks.`);
     }
     ctx.log.info('Fetched park detail', {
-      requested: input.parkCode.length,
+      requested: codes.length,
       returned: parks.length,
     });
 

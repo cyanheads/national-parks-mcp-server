@@ -1,6 +1,6 @@
 # national-parks-mcp-server - Directory Structure
 
-Generated on: 2026-11-20 22:31:25
+Generated on: 2026-12-21 16:40:03
 
 ```text
 national-parks-mcp-server/
@@ -156,7 +156,8 @@ national-parks-mcp-server/
 │   │       │   ├── nps-get-activities.tool.ts
 │   │       │   ├── nps-get-alerts.tool.ts
 │   │       │   └── nps-get-park.tool.ts
-│   │       └── operating-hours.ts
+│   │       ├── operating-hours.ts
+│   │       └── park-code.ts
 │   ├── services/
 │   │   └── nps/
 │   │       ├── normalize-operating-hours.ts
@@ -201,6 +202,7 @@ national-parks-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

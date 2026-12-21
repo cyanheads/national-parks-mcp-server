@@ -9,6 +9,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import { parseParkCodeList } from '@/mcp-server/tools/park-code.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
 import type { NpsAlert } from '@/services/nps/types.js';
 
@@ -40,7 +41,7 @@ export const npsGetAlerts = tool('nps_get_alerts', {
       .string()
       .optional()
       .describe(
-        'Park code, or comma-separated list (e.g. "glac", "yose,zion") — 4-letter lowercase codes. Get codes from nps_find_parks. Provide parkCode or stateCode; with neither, returns recent alerts service-wide.',
+        'One park code or a comma-separated list (e.g. "MORA, yell"). Each code is four ASCII letters in any case. Surrounding whitespace is ignored. Get codes from nps_find_parks. Provide parkCode or stateCode; with neither, returns recent alerts service-wide.',
       ),
     stateCode: z
       .string()
@@ -155,9 +156,9 @@ export const npsGetAlerts = tool('nps_get_alerts', {
     {
       reason: 'invalid_park_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: "A parkCode token isn't 4 lowercase letters.",
+      when: "A parkCode token isn't four ASCII letters.",
       recovery:
-        'Provide 4-letter lowercase park codes (e.g. "glac"), comma-separated. Look them up with nps_find_parks.',
+        'Provide comma-separated park codes of four ASCII letters in any case (e.g. "glac"). Look them up with nps_find_parks.',
     },
     {
       reason: 'invalid_state_code',
@@ -171,10 +172,11 @@ export const npsGetAlerts = tool('nps_get_alerts', {
     // Code-format validation runs HERE, not as a schema .regex(): a schema
     // rejection reaches the client as -32602 invalid_arguments with only the
     // pattern as its hint, so the declared reason and recovery never would (#3).
-    if (input.parkCode && !input.parkCode.split(',').every((t) => /^[a-z]{4}$/.test(t))) {
+    const parkCode = parseParkCodeList(input.parkCode);
+    if (parkCode === null) {
       throw ctx.fail(
         'invalid_park_code',
-        `parkCode "${input.parkCode}" must be 4-letter lowercase code(s), comma-separated.`,
+        `parkCode "${input.parkCode}" must contain four ASCII letters per code, comma-separated.`,
       );
     }
     if (input.stateCode && !input.stateCode.split(',').every((t) => /^[A-Za-z]{2}$/.test(t))) {
@@ -191,7 +193,7 @@ export const npsGetAlerts = tool('nps_get_alerts', {
     const result = await getNpsService().getAlerts(
       {
         query: input.query,
-        parkCode: input.parkCode,
+        parkCode,
         stateCode: input.stateCode,
         limit: input.category ? CATEGORY_FILTER_FETCH_LIMIT : input.limit,
         start: input.category ? 0 : input.start,
@@ -222,7 +224,7 @@ export const npsGetAlerts = tool('nps_get_alerts', {
     }
 
     const filters = [
-      input.parkCode ? `parkCode=${input.parkCode}` : null,
+      parkCode ? `parkCode=${parkCode}` : null,
       input.stateCode ? `stateCode=${input.stateCode}` : null,
       input.category ? `category=${input.category}` : null,
       input.query ? `query="${input.query}"` : null,

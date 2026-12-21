@@ -388,8 +388,8 @@ describe('nps_find_campgrounds', () => {
    * way the production handler factory does.
    * ----------------------------------------------------------------------- */
 
-  it('rejects an uppercase parkCode with the declared recovery hint, before any upstream call', async () => {
-    const result = await runToolContract(npsFindCampgrounds, { parkCode: 'ZION' });
+  it('rejects a malformed parkCode with the declared recovery hint, before any upstream call', async () => {
+    const result = await runToolContract(npsFindCampgrounds, { parkCode: 'ZI0N' });
     expect(result.structuredContent).toMatchObject({
       error: {
         data: {

@@ -44,7 +44,9 @@ The NPS Data API exposes one authoritative source (the US National Park Service)
 1. `nps_find_parks` resolves a name / state / query → `parkCode`(s) plus a summary.
 2. `nps_get_park` / `nps_get_alerts` / `nps_find_campgrounds` / `nps_get_activities` / `nps_find_events` key on that `parkCode`.
 
-`nps_get_alerts`, `nps_find_campgrounds`, and `nps_find_events` also accept `stateCode` for statewide queries without a parkCode (e.g. "is anything closed in Montana's parks?"), since the underlying endpoints support it.
+`nps_get_alerts`, `nps_find_campgrounds`, `nps_get_activities`, and `nps_find_events` also accept `stateCode` for statewide queries without a park code.
+
+The five handlers trim each park code, validate four ASCII letters, and lowercase the result before calling NPS (#40). This keeps filter echoes, unresolved codes, and attribution of shared activities consistent with the codes `nps_find_parks` returns. An empty optional field still means no filter. A blank token in a supplied list fails validation.
 
 ---
 
@@ -248,7 +250,7 @@ input: z.object({
     .min(1)
     .max(10)
     .describe(
-      'One to ten park codes per call, each a 4-letter lowercase code (e.g. "yose", "grca", "zion"). Get codes from nps_find_parks.',
+      'One to ten park codes, each four ASCII letters in any case (e.g. "YOSE", "grca"). Surrounding whitespace is ignored. Get codes from nps_find_parks.',
     ),
   fields: z
     .array(z.enum(['activities', 'topics', 'fees', 'hours', 'contacts', 'directions', 'images']))
@@ -259,14 +261,14 @@ input: z.object({
 }),
 ```
 
-**Output** (one entry per requested code; deeply-nested NPS fields flattened to trip-planning essentials):
+**Output** (one entry per matching park, with nested NPS fields flattened for trip planning):
 
 ```ts
 output: z.object({
   parks: z
     .array(
       z.object({
-        parkCode: z.string().describe('Park code (echoes the request).'),
+        parkCode: z.string().describe('Lowercase park code.'),
         fullName: z.string().describe('Full official park name.'),
         designation: z.string().describe('Site type (e.g. "National Park"). Empty string if none.'),
         states: z.string().describe('Comma-separated state codes the park spans.'),
@@ -340,7 +342,7 @@ enrichmentTrailer: {
   missingCodes: { render: (v) => `**Unresolved codes:** ${(v as string[]).join(', ')}` },
 },
 ```
-- Cross-reference returned `parkCode`s against the request; any requested-but-absent → `missingCodes` + a notice ("Codes not found: …. Verify with nps_find_parks — codes are 4-letter lowercase like \"yose\".").
+- Compare returned `parkCode`s with the normalized request. For a partial match, `missingCodes` and the notice identify the unresolved codes in lowercase.
 - Every section `fields` excludes is **absent** from the park, `directions` included — `null` on `directionsInfo`/`directionsUrl` means only "requested, and NPS publishes none". `weatherOverview` has no `fields` toggle and is always present.
 - `weatherOverview` (NPS's `weatherInfo`), `directionsInfo`, and fee/pass `description` are NPS-authored and occasionally carry HTML (`<a>` links). A value with a tag or entity reference is converted to plain text the way `/thingstodo` and `/events` text is; a markup-free value is returned unchanged, so its line breaks survive. Only markup opens a tag — `<` followed by a letter, `/`, `!`, or `?` — so prose like `(<20 C)` or `p < 0.05` is kept, and an HTML comment (`<!-- … -->`, NPS's way of hiding stale text) is removed with its contents.
 
@@ -348,7 +350,7 @@ enrichmentTrailer: {
 
 | reason | code | when | recovery |
 |:-------|:-----|:-----|:---------|
-| `invalid_park_code` | `ValidationError` | A `parkCode` element isn't 4 lowercase letters (checked before any upstream call; the message names only the malformed codes) | `Provide each park code as a 4-letter lowercase code (e.g. "yose"). Look them up with nps_find_parks.` |
+| `invalid_park_code` | `ValidationError` | A `parkCode` element isn't four ASCII letters (checked before any upstream call; the message names only the malformed codes) | `Provide each park code as four ASCII letters in any case (e.g. "yose"). Look them up with nps_find_parks.` |
 | `no_parks_found` | `NotFound` | None of the requested codes matched an NPS site | `None of the requested park codes resolved. Use nps_find_parks to look up the correct 4-letter code (e.g. "grca" for Grand Canyon).` |
 
 Partial resolution (some codes hit, some miss) is **not** an error — return what resolved + `missingCodes`. Only a fully-empty result throws `no_parks_found`.
@@ -368,7 +370,7 @@ input: z.object({
   parkCode: z
     .string()
     .optional()
-    .describe('Park code, or comma-separated list (e.g. "glac", "yose,zion") — 4-letter lowercase codes. Get codes from nps_find_parks. Provide parkCode or stateCode; with neither, returns recent alerts service-wide.'),
+    .describe('One park code or a comma-separated list (e.g. "MORA, yell"). Each code is four ASCII letters in any case. Surrounding whitespace is ignored. Get codes from nps_find_parks. Provide parkCode or stateCode; with neither, returns recent alerts service-wide.'),
   stateCode: z
     .string()
     .optional()
@@ -445,7 +447,7 @@ enrichmentTrailer: {
 
 | reason | code | when | recovery |
 |:-------|:-----|:-----|:---------|
-| `invalid_park_code` | `ValidationError` | A `parkCode` token isn't 4 lowercase letters | `Provide 4-letter lowercase park codes (e.g. "glac"), comma-separated. Look them up with nps_find_parks.` |
+| `invalid_park_code` | `ValidationError` | A `parkCode` token isn't four ASCII letters | `Provide comma-separated park codes of four ASCII letters in any case (e.g. "glac"). Look them up with nps_find_parks.` |
 | `invalid_state_code` | `ValidationError` | A `stateCode` token isn't two letters | `Provide two-letter state codes (e.g. "MT"), comma-separated.` |
 
 Empty results are never an error.
@@ -465,7 +467,7 @@ input: z.object({
   parkCode: z
     .string()
     .optional()
-    .describe('Park code, or comma-separated list (e.g. "zion") — 4-letter lowercase codes. Get codes from nps_find_parks. Provide parkCode or stateCode.'),
+    .describe('One park code or a comma-separated list (e.g. "MORA, yell"). Each code is four ASCII letters in any case. Surrounding whitespace is ignored. Get codes from nps_find_parks. Provide parkCode or stateCode.'),
   stateCode: z
     .string()
     .optional()
@@ -542,7 +544,7 @@ output: z.object({
 
 | reason | code | when | recovery |
 |:-------|:-----|:-----|:---------|
-| `invalid_park_code` | `ValidationError` | A `parkCode` token isn't 4 lowercase letters | `Provide 4-letter lowercase park codes (e.g. "zion"), comma-separated. Look them up with nps_find_parks.` |
+| `invalid_park_code` | `ValidationError` | A `parkCode` token isn't four ASCII letters | `Provide comma-separated park codes of four ASCII letters in any case (e.g. "zion"). Look them up with nps_find_parks.` |
 | `invalid_state_code` | `ValidationError` | A `stateCode` token isn't two letters | `Provide two-letter state codes, comma-separated.` |
 
 **Amenity normalization** (Decisions Log §5 — a missing upstream value is `null`, never a guess). NPS amenity fields are mixed types: `potableWater`, `showers`, and `toilets` are arrays listing the amenity's type/season (`["Yes - seasonal"]`, `["Flush Toilets - year round"]`, `["Hot - Year Round"]`) or a negative (`["None"]`, `["No water"]`, `["No Toilets"]`); `dumpStation` and `trashRecyclingCollection` are single strings (`"Yes - seasonal"`, `"No"`). Each field classifies as:
@@ -569,7 +571,7 @@ input: z.object({
   parkCode: z
     .string()
     .optional()
-    .describe('A single 4-letter lowercase park code (e.g. "acad"). Get it from nps_find_parks. This endpoint takes one park code (not a list). Provide parkCode or stateCode.'),
+    .describe('A single park code of four ASCII letters in any case (e.g. "ACAD"). Surrounding whitespace is ignored. Get it from nps_find_parks. Provide parkCode or stateCode.'),
   stateCode: z
     .string()
     .optional()
@@ -630,7 +632,7 @@ output: z.object({
 | reason | code | when | recovery |
 |:-------|:-----|:-----|:---------|
 | `missing_filter` | `ValidationError` | Neither `parkCode` nor `stateCode` provided (an empty string counts as omitted) | `Provide a parkCode (e.g. "acad") or stateCode (e.g. "ME"). At least one location filter is required.` |
-| `invalid_park_code` | `ValidationError` | `parkCode` isn't a single 4-letter lowercase code (a comma list included) | `Provide one 4-letter lowercase park code (e.g. "acad"), not a list. Look it up with nps_find_parks.` |
+| `invalid_park_code` | `ValidationError` | `parkCode` isn't a single code of four ASCII letters (a comma list included) | `Provide one park code of four ASCII letters in any case (e.g. "acad"). Look it up with nps_find_parks.` |
 | `invalid_state_code` | `ValidationError` | `stateCode` isn't a single two-letter code | `Provide one two-letter state code (e.g. "ME"), not a list.` |
 
 (`/thingstodo` returns a large undifferentiated list with no filter; require one to keep results meaningful. Code format is checked in the handler, after `missing_filter`, so a malformed code gets its declared reason and recovery — Decisions Log §17.)
@@ -643,14 +645,14 @@ output: z.object({
 
 **Purpose:** Scheduled events at a park within a date range — ranger programs, festivals, tours, interpretive events — answering "what's happening at Yellowstone this weekend?" with title, dates/times, location, category, fee, and registration links.
 
-**Endpoint:** `GET /events` with `parkCode`, `stateCode`, `dateStart`, `dateEnd`, `q`, `pageSize`, `pageNumber`. **Different envelope** from the other endpoints (`dates`, `pagenumber`, `pagesize`, `errors[]`) and an event record with **lowercased field names** — see Decisions Log §6.
+**Endpoint:** `GET /events` with `parkCode`, `stateCode`, `dateStart`, `dateEnd`, `q`, `pageSize`, `pageNumber`. **Different envelope** from the other endpoints (`total`, `pagenumber`, `pagesize`, `errors[]`) and an event record with **lowercased field names** — see Decisions Log §6.
 
 ```ts
 input: z.object({
   parkCode: z
     .string()
     .optional()
-    .describe('Park code, or comma-separated list (e.g. "yell") — 4-letter lowercase codes. Get codes from nps_find_parks. Provide parkCode or stateCode.'),
+    .describe('One park code or a comma-separated list (e.g. "MORA, yell"). Each code is four ASCII letters in any case. Surrounding whitespace is ignored. Get codes from nps_find_parks. Provide parkCode or stateCode.'),
   stateCode: z
     .string()
     .optional()
@@ -697,9 +699,9 @@ output: z.object({
         location: z.string().nullable().describe('Event location within the park (free text), or null/empty — service normalizes empty to null.'),
         dateStart: z.string().nullable().describe('Event start date (YYYY-MM-DD, from `datestart`), or null. For a recurring event this is the series anchor, which can predate the requested window — use occurrenceDates.'),
         dateEnd: z.string().nullable().describe('Event end date (YYYY-MM-DD, from `dateend`), or null. For a recurring event this is the anchor, not the last occurrence.'),
-        occurrenceDates: z.array(z.string()).describe('Dates (YYYY-MM-DD) the event actually occurs within the requested dateStart/dateEnd window; with no window, every remaining occurrence from today through the series end. Empty when the window matches no occurrence. For a recurring series, dateStart/dateEnd hold the series anchor instead.'),
-        cancelledDates: z.array(z.string()).describe('Reported cancellation dates inside the requested bounds, including dates absent from the schedule.'),
-        isRecurring: z.boolean().describe('True when this is a recurring series (multiple occurrence dates); dateStart/dateEnd then hold the series anchor and occurrenceDates the actual dates.'),
+        occurrenceDates: z.array(z.string()).describe('Scheduled dates (YYYY-MM-DD) within the requested dateStart/dateEnd window, excluding published cancellations. With no window, includes all remaining scheduled dates. Empty when the window matches no occurrence. For a recurring series, dateStart/dateEnd hold the series anchor instead.'),
+        cancelledDates: z.array(z.string()).describe('Published cancellation dates (YYYY-MM-DD) within any requested date bounds. With neither bound, includes all listed cancellations, including past dates.'),
+        isRecurring: z.boolean().describe('True when NPS marks this as a recurring series. The series anchor remains in dateStart/dateEnd even when occurrenceDates is empty.'),
         times: z.array(z.object({
           timeStart: z.string().describe('Start time (e.g. "02:00 PM").'),
           timeEnd: z.string().describe('End time (e.g. "02:30 PM").'),
@@ -724,7 +726,7 @@ output: z.object({
 | reason | code | when | recovery |
 |:-------|:-----|:-----|:---------|
 | `invalid_date` | `ValidationError` | `dateStart`/`dateEnd` not `YYYY-MM-DD`, not a real calendar date (e.g. `2026-02-31`), or `dateEnd` < `dateStart`. Checked in that order, before any upstream call; an empty string counts as omitted | `Provide dates as real YYYY-MM-DD calendar dates with dateEnd on or after dateStart (e.g. dateStart "2026-07-04", dateEnd "2026-07-06").` |
-| `invalid_park_code` | `ValidationError` | A `parkCode` token isn't 4 lowercase letters | `Provide 4-letter lowercase park codes (e.g. "yell"), comma-separated. Look them up with nps_find_parks.` |
+| `invalid_park_code` | `ValidationError` | A `parkCode` token isn't four ASCII letters | `Provide comma-separated park codes of four ASCII letters in any case (e.g. "yell"). Look them up with nps_find_parks.` |
 | `invalid_state_code` | `ValidationError` | A `stateCode` token isn't two letters | `Provide two-letter state codes (e.g. "WY"), comma-separated.` |
 
 **`format()`:** per event — `### {title}` · series dates · scheduled and cancelled dates · times · `**Where:** {location}` · `**Category:** {category}` · description · `**Fee:** Free` / `{feeInfo}` · registration requirement and instructions · `[Register]({registrationUrl})` · `[Info]({infoUrl})`. Lead with the date/time so weekend-planning is scannable.
@@ -891,7 +893,7 @@ All changes were verified against live API responses (a valid key confirmed work
 - Tool surface (6 tools) — correct and no genuine gaps; no NPS endpoint the design wrongly omits
 - Auth mechanism — `X-Api-Key` header confirmed correct
 - Pagination design — `start`/`limit` on most endpoints, `pageNumber`/`pageSize` on events, confirmed in live responses
-- `parkCode` regex `^[a-z]{4}$` — confirmed all NPS park codes are exactly 4 lowercase characters
+- NPS publishes `parkCode` as four lowercase ASCII letters.
 - Required/optional decisions on truncation fields — `shown`/`cap` remain `.optional()` per the -32007 avoidance rule; `totalCount` stays required
 - Rate limit estimate (1,000/hr), retry strategy, and resilience design — unchanged
 - Identity (`national-parks-mcp-server`, never Title Case) — unchanged

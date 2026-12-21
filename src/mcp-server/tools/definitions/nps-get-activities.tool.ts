@@ -9,6 +9,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import { parseParkCode } from '@/mcp-server/tools/park-code.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
 
 export const npsGetActivities = tool('nps_get_activities', {
@@ -21,7 +22,7 @@ export const npsGetActivities = tool('nps_get_activities', {
       .string()
       .optional()
       .describe(
-        'A single 4-letter lowercase park code (e.g. "acad"). Get it from nps_find_parks. Accepts one park code, not a list. Provide parkCode or stateCode.',
+        'A single park code of four ASCII letters in any case (e.g. "ACAD"). Surrounding whitespace is ignored. Get it from nps_find_parks. Provide parkCode or stateCode.',
       ),
     stateCode: z
       .string()
@@ -150,9 +151,9 @@ export const npsGetActivities = tool('nps_get_activities', {
     {
       reason: 'invalid_park_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: "parkCode isn't a single 4-letter lowercase code.",
+      when: "parkCode isn't a single code of four ASCII letters.",
       recovery:
-        'Provide one 4-letter lowercase park code (e.g. "acad"), not a list. Look it up with nps_find_parks.',
+        'Provide one park code of four ASCII letters in any case (e.g. "acad"). Look it up with nps_find_parks.',
     },
     {
       reason: 'invalid_state_code',
@@ -171,10 +172,11 @@ export const npsGetActivities = tool('nps_get_activities', {
     // Code-format validation runs HERE, not as a schema .regex(): a schema
     // rejection reaches the client as -32602 invalid_arguments with only the
     // pattern as its hint, so the declared reason and recovery never would (#12).
-    if (input.parkCode && !/^[a-z]{4}$/.test(input.parkCode)) {
+    const parkCode = input.parkCode && parseParkCode(input.parkCode);
+    if (parkCode === null) {
       throw ctx.fail(
         'invalid_park_code',
-        `parkCode "${input.parkCode}" must be a single 4-letter lowercase code.`,
+        `parkCode "${input.parkCode}" must be a single code of four ASCII letters.`,
       );
     }
     if (input.stateCode && !/^[A-Za-z]{2}$/.test(input.stateCode)) {
@@ -187,7 +189,7 @@ export const npsGetActivities = tool('nps_get_activities', {
     const result = await getNpsService().getThingsToDo(
       {
         query: input.query,
-        parkCode: input.parkCode,
+        parkCode,
         stateCode: input.stateCode,
         limit: input.limit,
         start: input.start,
@@ -196,7 +198,7 @@ export const npsGetActivities = tool('nps_get_activities', {
     );
 
     const filters = [
-      input.parkCode ? `parkCode=${input.parkCode}` : null,
+      parkCode ? `parkCode=${parkCode}` : null,
       input.stateCode ? `stateCode=${input.stateCode}` : null,
       input.query ? `query="${input.query}"` : null,
     ].filter(Boolean);
