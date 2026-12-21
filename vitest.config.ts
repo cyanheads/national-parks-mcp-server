@@ -17,8 +17,6 @@ export default mergeConfig(
   defineConfig({
     resolve: { alias },
     test: {
-      // Vitest's fork watchdog requires an IPC channel method Bun doesn't implement.
-      pool: 'threads',
       projects: [
         {
           extends: true,
