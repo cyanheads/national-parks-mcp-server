@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-21
+
+Usage reports are opt-in. Park codes accept mixed case and surrounding whitespace, and the trip guide checks campground suitability and scheduled dates.
+
 ## [0.3.2](changelog/0.3.x/0.3.2.md) — 2026-11-20
 
 Show seasonal hours and event cancellations, with campground details for planning a visit.
