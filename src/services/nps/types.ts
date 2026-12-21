@@ -310,13 +310,7 @@ export interface NpsParkDetail {
 }
 
 export type NpsParkDetailSection =
-  | 'activities'
-  | 'topics'
-  | 'fees'
-  | 'hours'
-  | 'contacts'
-  | 'directions'
-  | 'images';
+  'activities' | 'topics' | 'fees' | 'hours' | 'contacts' | 'directions' | 'images';
 
 export interface NpsAlert {
   category: string;
@@ -402,11 +396,10 @@ export interface NpsEvent {
   id: string;
   infoUrl: string | null;
   isFree: boolean;
-  /** True when this is a recurring series (multiple occurrence dates). */
+  /** NPS marks the series as recurring even if the requested window has no scheduled dates. */
   isRecurring: boolean;
   location: string | null;
-  /** Occurrence dates (YYYY-MM-DD) intersected with the requested window; all
-   * remaining occurrences when no window was requested. See NpsService.normalizeEvent. */
+  /** Scheduled dates (YYYY-MM-DD) within the requested bounds, excluding published cancellations. With no bounds, all remaining scheduled dates. */
   occurrenceDates: string[];
   parkCode: string | null;
   registrationInfo: string | null;

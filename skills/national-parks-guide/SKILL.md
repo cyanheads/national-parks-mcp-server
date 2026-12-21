@@ -4,7 +4,7 @@ description: Build NPS visit plans with nps_* tools when a trip involves camping
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -22,17 +22,21 @@ Carry the selected park's `parkCode` from `nps_find_parks` through the trip. Ale
 - Check result notices and coverage before concluding something is absent. A partial result, an upstream warning, or an empty page beyond the matches cannot support that conclusion. An empty curated activity or event feed does not establish that the park offers nothing to do.
 - Verify date-specific availability through the campground's reservation source before calling a campsite available. Reservable and first-come counts describe inventory, not remaining sites.
 - Compare the rig and trailer lengths with the published limits. Check the electrical-hookup count and confirm the specific site, amperage, water, and sewer requirements on the campground or booking page.
-- Use `occurrenceDates` to schedule a program and `cancelledDates` to identify a cancelled visit date. An empty occurrence list alone gives no reason for the absence.
+- Schedule a program only if `occurrenceDates` includes the visit date. The series anchor alone cannot confirm an occurrence. Check `cancelledDates` for published cancellations. An empty occurrence list alone gives no reason for the absence.
 
 ## Workflows
 
 ### Camping feasibility
 
-Resolve the destination, then compare park alerts and campground exceptions with the visit dates. An exception may list open hours during a primitive season or a named closure with unspecified weekday hours. Read its name, dates, and hours together. Match the rig and site requirements, then use the reservation source to check vacancies.
+Resolve the destination, then compare park alerts and campground exceptions with the visit dates. An exception may list open hours during a primitive season or a named closure with unspecified weekday hours. Read its name, dates, and hours together.
+
+Compare the visitor’s equipment and access needs with the listed amenities, accessibility text, and reservation guidance. Keep unknown amenities unresolved until the campground confirms them. For suitable sites, use the reservation source to check vacancies.
 
 ### A dated visit
 
-Read the dated exceptions for the entrance or area the visitor will use. Check which category a quoted fee covers and consult the activity’s pet and permit guidance. For scheduled programs, match the visit date and time, then check `registrationRequired` and the registration instructions even when there is no booking link. Review alerts for conflicts.
+Read the dated exceptions for the entrance or area the visitor will use. Check which category a quoted fee covers and consult the activity’s pet and permit guidance.
+
+Use curated activities for ideas. Find scheduled ranger programs with `nps_find_events`. Match the visit date to a scheduled occurrence and use the published time slots. If a time is missing, leave it unknown. Check `registrationRequired` and the registration instructions even when there is no booking link. Review alerts for conflicts.
 
 ### Nearby destinations
 
