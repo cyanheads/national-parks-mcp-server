@@ -26,6 +26,7 @@ await createApp({
    */
   sessionMode: 'stateless',
   skills: 'skills',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   tools: [
     npsFindParks,
     npsGetPark,
