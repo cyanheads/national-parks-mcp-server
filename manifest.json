@@ -3,7 +3,7 @@
   "name": "national-parks-mcp-server",
   "version": "0.3.3",
   "license": "Apache-2.0",
-  "description": "Plan US National Park Service trips — find parks, check alerts and closures, find campgrounds, browse things to do and events via the NPS Data API. STDIO or Streamable HTTP.",
+  "description": "Plan US National Park Service trips. Find parks and visitor centers, check fees, alerts and campgrounds, explore activities and events, and compare monthly visits. STDIO or Streamable HTTP.",
   "author": { "name": "cyanheads" },
   "repository": {
     "type": "git",

@@ -1,7 +1,7 @@
 {
   "name": "national-parks-mcp-server",
   "version": "0.3.3",
-  "description": "Plan US National Park Service trips — find parks, check alerts and closures, find campgrounds, browse things to do and events via the NPS Data API. STDIO or Streamable HTTP.",
+  "description": "Plan US National Park Service trips. Find parks and visitor centers, check fees, alerts and campgrounds, explore activities and events, and compare monthly visits. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -23,8 +23,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "national-parks-mcp-server",
-    "shortDescription": "Plan US National Park Service trips — find parks, check alerts and closures, find campgrounds, browse things to do and events via the NPS Data API. STDIO or Streamable HTTP.",
-    "longDescription": "Six tools covering the National Park Service trip-planning workflow: resolve a place, state, or query to parks (the parkCode spine), pull full park detail (fees, hours, contacts, weather, images), surface current alerts and closures, find campgrounds with amenities and reservable/first-come counts, list curated things to do, and find scheduled events within a date range. US NPS sites only. Requires a free NPS Data API key.",
+    "shortDescription": "Plan US National Park Service trips. Find parks and visitor centers, check fees, alerts and campgrounds, explore activities and events, and compare monthly visits. STDIO or Streamable HTTP.",
+    "longDescription": "Eight tools for US National Park Service sites. Find parks by location, topic or activity. Check entrance fees, pass acceptance, visitor center schedules, alerts, campground amenities and events. Read activity details and compare monthly visitation by reporting unit. Requires a free NPS Data API key.",
     "developerName": "cyanheads",
     "category": "Travel",
     "capabilities": ["Read"],

@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "national-parks-mcp-server",
   "version": "0.3.3",
-  "description": "Plan US National Park Service trips — find parks, check alerts and closures, find campgrounds, browse things to do and events via the NPS Data API. STDIO or Streamable HTTP.",
+  "description": "Plan US National Park Service trips. Find parks and visitor centers, check fees, alerts and campgrounds, explore activities and events, and compare monthly visits. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -25,7 +25,7 @@
     "nps_api_key": {
       "type": "string",
       "title": "NPS API key",
-      "description": "Required. Free instant signup at nps.gov/subjects/developer/get-started.htm, sent as the X-Api-Key header on every request.",
+      "description": "Required. Free instant signup at nps.gov/subjects/developer/get-started.htm, sent only to the NPS Data API.",
       "sensitive": true,
       "required": true
     }

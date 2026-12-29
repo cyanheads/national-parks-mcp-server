@@ -2,9 +2,9 @@
 
 **Server:** national-parks-mcp-server
 **Version:** 0.3.3
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0 (protocol revisions 2026-07-28 and 2025-*)
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0 (protocol revisions 2026-07-28 and 2025-*)
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -46,12 +46,13 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ### Tool
 
-All six tools follow this shape — pure handler that delegates fetching to the NPS service, result-set context via `ctx.enrich`, a typed error contract, and a `format()` twin. Condensed from `nps-find-parks.tool.ts`:
+All eight tools use a pure handler, a typed error contract and a `format()` twin. The paginated tools also use `ctx.enrich` for result context. This state-only example is condensed from `nps-find-parks.tool.ts`.
 
 ```ts
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { parseStateCodeList } from '@/mcp-server/tools/park-code.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
 
 export const npsFindParks = tool('nps_find_parks', {
@@ -59,7 +60,7 @@ export const npsFindParks = tool('nps_find_parks', {
   description: 'Resolve a place name, US state, or free-text query to NPS parks — the required first step before the detail tools. …',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
-    query: z.string().optional().describe('Free-text search across park names and descriptions.'),
+    start: z.number().int().min(0).default(0).describe('Zero-based offset.'),
     // Code format lives in .describe() and the handler, never a schema .regex(): a
     // schema rejection is -32602 invalid_arguments and never carries the declared recovery.
     stateCode: z.string().optional().describe('Two-letter state code(s), comma-separated.'),
@@ -89,18 +90,17 @@ export const npsFindParks = tool('nps_find_parks', {
   },
   errors: [
     { reason: 'invalid_state_code', code: JsonRpcErrorCode.ValidationError,
-      when: 'A stateCode token is not two letters.',
+      when: 'A stateCode token is not a recognized US state or territory code.',
       recovery: 'Provide two-letter US state/territory codes, comma-separated (e.g. "CA").' },
   ],
 
   async handler(input, ctx) {
-    if (input.stateCode && !input.stateCode.split(',').every((t) => /^[A-Za-z]{2}$/.test(t))) {
-      throw ctx.fail('invalid_state_code', `stateCode "${input.stateCode}" must be two-letter code(s).`);
-    }
-    const result = await getNpsService().findParks(input, ctx);
-    ctx.enrich({ appliedFilters: '…' });
+    const stateCode = parseStateCodeList(input.stateCode);
+    if (stateCode === null) throw ctx.fail('invalid_state_code', 'Unknown state or territory code.');
+    const result = await getNpsService().findParks({ ...input, stateCode }, ctx);
+    ctx.enrich({ appliedFilters: stateCode ? `stateCode=${stateCode}` : 'none' });
     ctx.enrich.total(result.total);
-    if (result.total > result.data.length) ctx.enrich.truncated({ shown: result.data.length, cap: input.limit });
+    if (result.total > input.start + result.data.length) ctx.enrich.truncated({ shown: result.data.length, cap: input.limit });
     return { parks: result.data };
   },
 
@@ -150,13 +150,15 @@ await createApp({
   sessionMode: 'stateless',
   skills: 'skills',
   usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
-  tools: [npsFindParks, npsGetPark, npsGetAlerts, npsFindCampgrounds, npsGetActivities, npsFindEvents],
+  tools: [npsFindParks, npsGetPark, npsGetAlerts, npsFindCampgrounds, npsGetActivities, npsFindEvents, npsFindVisitorCenters, npsGetVisitation],
   instructions: 'Plan a US National Park Service trip. Coverage is US NPS sites only … The workflow is parkCode-first …',
   setup() { initNpsService(getServerConfig()); },
 });
 ```
 
-`instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Here it carries the parkCode-first workflow and the US-NPS-only scope so the guidance isn't repeated across every tool description. Client adoption is uneven, but there's no downside when set.
+`instructions` orients callers at initialization. Keep the US NPS scope, park-code discovery, activity ID lookup, center-specific hours and historical visit counts aligned with the published guide.
+
+Keep `NPS_API_KEY` and `NPS_BASE_URL` confined to the Data API client. The separate Visitor Use Statistics service uses its fixed origin without a key.
 
 ### Session posture and shutdown
 
@@ -233,17 +235,31 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 
 ```text
 src/
-  index.ts                              # createApp() entry point — registers the six tools, inits the NPS service
+  index.ts                              # Register eight tools and initialize the Data API service
   config/
     server-config.ts                    # NPS_API_KEY / NPS_BASE_URL (Zod schema)
   services/
     nps/
-      nps-service.ts                    # NPS API client, retry boundary, record normalization
-      normalize-operating-hours.ts      # Weekly hours and dated exceptions for parks and campgrounds
-      types.ts                          # Raw upstream + normalized domain types
+      nps-service.ts                    # Data API operations, park summaries and alerts
+      nps-client.ts                     # Authenticated requests, query encoding and retries
+      checked-parks.ts                  # Resolve park codes missing from list responses
+      park-detail.ts                    # Selected sections of a park record
+      fees.ts                           # Match supplemental fee and pass records
+      activities.ts                     # Discovery and activity ID lookup
+      campgrounds.ts                    # Inventory, equipment and amenities
+      events.ts                         # Series, occurrences and cancellations
+      visitor-centers.ts                # Center facilities, location and hours
+      visitation.ts                     # Keyless monthly statistics and coverage
+      contact.ts                        # Addresses and phone extensions
+      normalize-operating-hours.ts      # Weekly hours and dated exceptions
+      plain-text.ts                     # NPS markup, links and line breaks
+      values.ts                         # Shared scalar and list conversions
+      types.ts                          # Shared envelopes and domain types
   mcp-server/
-    tools/operating-hours.ts            # Shared schedule schema and text rendering
-    tools/park-code.ts                  # Park code validation and normalization
+    tools/contact.ts                    # Address and phone schemas and rendering
+    tools/operating-hours.ts            # Shared schedule schema and rendering
+    tools/park-code.ts                  # Park and state filters, unresolved codes
+    tools/park-fees.ts                  # Fee and pass schemas and rendering
     tools/definitions/
       nps-find-parks.tool.ts            # The parkCode-resolving entry point
       nps-get-park.tool.ts              # Batched full detail (≤10 codes/call)
@@ -251,6 +267,8 @@ src/
       nps-find-campgrounds.tool.ts      # Campgrounds + amenities
       nps-get-activities.tool.ts        # Curated /thingstodo
       nps-find-events.tool.ts           # Scheduled events (distinct envelope)
+      nps-find-visitor-centers.tool.ts  # Center hours, services and stamps
+      nps-get-visitation.tool.ts        # Monthly visits and annual totals
 ```
 
 No domain `resources/` or `prompts/` definitions (`docs/design.md`). The framework serves the published tree at `skills/national-parks-guide/SKILL.md` as a skill resource.
@@ -281,7 +299,7 @@ Read development skills directly when a task matches — e.g., `framework-skills
 
 The published `national-parks-guide` skill ships in plugins, npm, MCPB, and Docker, and is served over MCP through `createApp({ skills: 'skills' })`. `lint:packaging` validates the tree.
 
-**Agent skill directory:** Copy skills into the directory your agent discovers (Claude Code: `.claude/skills/`, others: equivalent). Skills then load as context without referencing `framework-skills/` paths. After framework updates, run the `maintenance` skill — Phase B re-syncs the agent directory.
+**Agent skill directory:** Copy `framework-skills/` into the directory your agent discovers (Claude Code: `.claude/skills/`, others: equivalent). Skills then load as context without referencing `framework-skills/` paths. After framework updates, run the `maintenance` skill — Phase B re-syncs the agent directory.
 
 Available skills:
 
@@ -293,7 +311,7 @@ Available skills:
 | `add-app-tool` | Scaffold an MCP App tool + paired UI resource |
 | `add-resource` | Scaffold a new resource definition |
 | `add-prompt` | Scaffold a new prompt definition |
-| `add-skill` | Author a skill the server publishes in root `skills/` for agents using its tools — structure, validation, delivery |
+| `add-skill` | Author a skill the server publishes in root `skills/` for the agents that use it — when one earns its place, structure, validation, delivery |
 | `add-service` | Scaffold a new service integration |
 | `add-test` | Scaffold test file for a tool, resource, or service |
 | `field-test` | Exercise tools/resources/prompts with real inputs, verify behavior, report issues |
@@ -341,7 +359,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
@@ -416,7 +434,7 @@ import { getMyService } from '@/services/my-domain/my-service.js';
 ## Checklist
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
-- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). Regex/length constraints: declare them plainly on a `readOnlyHint: true` tool, where the framework reads a refused `''` as unset; on a tool that writes, wrap the field in the `blankAsUnset` helper from `add-tool`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch

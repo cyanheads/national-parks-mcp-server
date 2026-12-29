@@ -1,6 +1,6 @@
 # national-parks-mcp-server - Directory Structure
 
-Generated on: 2026-12-21 16:40:03
+Generated on: 2026-12-29 14:51:50
 
 ```text
 national-parks-mcp-server/
@@ -134,7 +134,6 @@ national-parks-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -153,16 +152,32 @@ national-parks-mcp-server/
 │   │       │   ├── nps-find-campgrounds.tool.ts
 │   │       │   ├── nps-find-events.tool.ts
 │   │       │   ├── nps-find-parks.tool.ts
+│   │       │   ├── nps-find-visitor-centers.tool.ts
 │   │       │   ├── nps-get-activities.tool.ts
 │   │       │   ├── nps-get-alerts.tool.ts
-│   │       │   └── nps-get-park.tool.ts
+│   │       │   ├── nps-get-park.tool.ts
+│   │       │   └── nps-get-visitation.tool.ts
+│   │       ├── contact.ts
 │   │       ├── operating-hours.ts
-│   │       └── park-code.ts
+│   │       ├── park-code.ts
+│   │       └── park-fees.ts
 │   ├── services/
 │   │   └── nps/
+│   │       ├── activities.ts
+│   │       ├── campgrounds.ts
+│   │       ├── checked-parks.ts
+│   │       ├── contact.ts
+│   │       ├── events.ts
+│   │       ├── fees.ts
 │   │       ├── normalize-operating-hours.ts
+│   │       ├── nps-client.ts
 │   │       ├── nps-service.ts
-│   │       └── types.ts
+│   │       ├── park-detail.ts
+│   │       ├── plain-text.ts
+│   │       ├── types.ts
+│   │       ├── values.ts
+│   │       ├── visitation.ts
+│   │       └── visitor-centers.ts
 │   └── index.ts
 ├── tests/
 │   ├── prompts/
@@ -170,15 +185,20 @@ national-parks-mcp-server/
 │   ├── scripts/
 │   │   └── packaging-agent-docs.test.ts
 │   ├── services/
-│   │   └── nps-service.test.ts
+│   │   ├── fees.test.ts
+│   │   ├── nps-service.test.ts
+│   │   └── plain-text.test.ts
 │   └── tools/
 │       ├── markdown-parity.test.ts
 │       ├── nps-find-campgrounds.tool.test.ts
 │       ├── nps-find-events.tool.test.ts
 │       ├── nps-find-parks.tool.test.ts
+│       ├── nps-find-visitor-centers.tool.test.ts
 │       ├── nps-get-activities.tool.test.ts
 │       ├── nps-get-alerts.tool.test.ts
 │       ├── nps-get-park.tool.test.ts
+│       ├── nps-get-visitation.test.ts
+│       ├── programs.test.ts
 │       └── tool-contract.test.ts
 ├── .dockerignore
 ├── .env.example

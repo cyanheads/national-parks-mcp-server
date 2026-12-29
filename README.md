@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/national-parks-mcp-server</h1>
-  <p><b>Plan US National Park Service trips — find parks, check alerts and closures, find campgrounds, browse things to do and events via the NPS Data API. STDIO or Streamable HTTP.</b>
-  <div>6 Tools • 1 Skill</div>
+  <p><b>Plan US National Park Service trips. Find parks and visitor centers, check fees, alerts and campgrounds, explore activities and events, and compare monthly visits. STDIO or Streamable HTTP.</b>
+  <div>8 Tools • 1 Skill</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.3.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/national-parks-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/national-parks-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/national-parks-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.3.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/national-parks-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/national-parks-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/national-parks-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,65 +29,89 @@
 
 ## Overview
 
-Plan a National Park Service trip: find a park, check alerts and closures, and browse campgrounds, activities, and events. Covers national parks, monuments, historic sites, and seashores, not state parks, Forest Service, or BLM land.
+Find nearby National Park Service sites, choose a time to visit and check what’s open. Coverage includes US national parks, monuments, historic sites and seashores. State parks, Forest Service and BLM land are outside the NPS directory.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `nps_find_parks` | Resolve a place name, US state, or free-text query to parks — the required first step. Returns each park's `parkCode` plus a trip-planning summary. |
-| `nps_get_park` | Full detail for up to ten parks in one batched call: description, activities, fees & passes, hours, contacts, directions, weather overview, images. |
-| `nps_get_alerts` | Current alerts for a park or state — closures, hazards, caution, information — with category and recency surfaced first. |
-| `nps_find_campgrounds` | Campgrounds at a park or state: amenities, reservable vs. first-come site counts, reservation info, accessibility, and fees. |
-| `nps_get_activities` | Curated things to do and points of interest: title, duration, location, accessibility, and fee/pet/reservation flags. |
-| `nps_find_events` | Scheduled events within a date range: dates/times, location, category, fee, and registration links. |
+| `nps_find_parks` | Resolve a place, state or coordinate pair to parks and their `parkCode` values. |
+| `nps_get_park` | Compare park hours, entrance fees, passes, directions and contacts. |
+| `nps_get_alerts` | Check current closures, hazards and advisories. |
+| `nps_find_campgrounds` | Compare campsites, seasonal amenities, equipment limits and fees. |
+| `nps_get_activities` | Browse curated things to do and retrieve full descriptions by ID. |
+| `nps_find_events` | Find scheduled programs, cancellations and registration details. |
+| `nps_find_visitor_centers` | Check a center’s hours, services, directions and passport stamps. |
+| `nps_get_visitation` | Compare monthly visits and annual totals by reporting unit. |
 
 ## Capability reference
 
-Use `nps_find_parks` to resolve a name. Every `parkCode` input accepts four ASCII letters in any case and ignores whitespace around each code. For example, `" MoRa "` resolves to `"mora"` for Mount Rainier.
+Start with `nps_find_parks` for the four-letter `parkCode`. Park detail and visitation take arrays. Search filters take comma-separated codes, such as `"yell, grte"` or `"WY, MT"` for `stateCode`. Codes ignore case and surrounding spaces. Blank optional codes, queries and event dates are omitted. Empty list entries and unknown state codes are invalid.
+
+Check `missingCodes` and notices before relying on results for a park. Park detail and searches by park code can return `no_parks_found` when no code resolves. Visitation reports gaps separately.
+
+Offset searches take `start` (zero-based) and `limit` (1–50). Free-text searches for parks, campgrounds and activities can match any query word and use NPS relevance.
 
 ### `nps_find_parks` <sub>tool</sub>
 
-- Free-text `query`, two-letter `stateCode` (or a comma-separated list such as `"WY,MT,ID"`), and an optional `activity` filter; `limit` 1–50 (default 10) with a `start` offset
-- Each result includes the park code, designation, states, description, coordinates, activities, NPS page, and the amount and title of the first entrance fee NPS lists. Exact code or name matches rank first. `totalCount` counts every match.
+- Combine `query` and `stateCode` with case-insensitive `activity` and `topic` substrings. Exact codes and names lead text searches, with NPS relevance within each tier. The default `limit` is 10.
+- Supply `latitude` and `longitude` together for nearest-first results within `radiusMiles` (default 100). `distanceMiles` measures straight-line distance to published park coordinates. Sites without usable coordinates are excluded.
+- Results include designation, states, description, coordinates, activities, `matchedTopics` for topic searches, the NPS page and the first entrance fee with its title.
 
 ---
 
 ### `nps_get_park` <sub>tool</sub>
 
-- Up to **10** `parkCode`s per call; the optional `fields` selector (`activities`, `topics`, `fees`, `hours`, `contacts`, `directions`, `images`) trims the payload to the sections you need
-- Core fields include name, designation, states, description, coordinates, weather overview, and NPS page. Optional sections include fees and passes by category, weekly hours with dated exceptions for each area, contacts, and up to five images (`imagesTruncated` when more exist).
-- Codes that match no site come back as `missingCodes`; the call fails (`no_parks_found`) only when none resolve
+- Supply 1–10 codes in `parkCode`. Omit `fields` for all sections (`activities`, `topics`, `fees`, `hours`, `contacts`, `directions`, `images`) or pass `[]` for name, designation, states, description, coordinates, weather overview, park code and NPS page.
+- `fees` includes entrance categories and passes, plus seasons, exceptions, purchase links, interagency and multi-site pass coverage, payment policies and timed entry where available. Check notices for incomplete fee details.
+- Hours include dated exceptions by area. Contacts include phone extensions, directions include physical and mailing addresses, and images are limited to five per park (`imagesTruncated` flags more).
 
 ---
 
 ### `nps_get_alerts` <sub>tool</sub>
 
-- Filter by `parkCode`, `stateCode`, free-text `query`, and `category` (`Danger`, `Caution`, `Information`, `Park Closure`); `limit` 1–50 (default 20) with a `start` offset
-- Most-recent-first, each alert with its category, `lastIndexedDate` recency, and detail; `categoryBreakdown` counts the returned alerts by severity
-- The notice tells an all-clear (no alerts at that location) apart from a filter that matched nothing and a page past the end
+- Filter by `parkCode`, `stateCode`, `query` and `category` (`Danger`, `Caution`, `Information`, `Park Closure`). The default `limit` is 20.
+- Alerts appear most recent first with `lastIndexedDate` and a `categoryBreakdown` for this page. Read the notice before interpreting an empty page. A filtered miss or unresolved location cannot establish an all-clear.
 
 ---
 
 ### `nps_find_campgrounds` <sub>tool</sub>
 
-- Filter by `parkCode`, `stateCode`, or free-text `query`; `limit` 1–50 (default 15) with a `start` offset
-- Each campground lists weekly and seasonal hours, amenities, reservable and first-come sites, site types, electrical-hookup counts, RV and trailer length limits, and its first-listed fee and title. Reservation guidance and the booking link cover the next step.
+- Search by `parkCode`, `stateCode` or `query` (default `limit` 15). Check hours, dated exceptions, `amenityDetails`, access roads and fire guidance for seasonal restrictions.
+- Compare reservable and first-come counts, site types, electrical hookups, RV and trailer permissions, length limits and `rvInfo`. Check vacancies at the reservation source.
+- `fees` lists every published category in order. `fee` and `feeTitle` describe only the first entry.
 
 ---
 
 ### `nps_get_activities` <sub>tool</sub>
 
-- A **single** `parkCode` or a **single** `stateCode` is required, plus an optional `query`; `limit` 1–50 (default 15) with a `start` offset
-- Each activity includes its location, season, duration, accessibility, fees, pet rules, and reservation or permit instructions. A shared activity carries the queried park code when NPS lists that park.
+- Discovery requires `parkCode` or `stateCode` and accepts `query` (default `limit` 15). Supplying both location filters requires a match in each list.
+- For full descriptions and access notes, pass only `id`, an array of 1–10 activity UUIDs from discovery. Check `missingIds` for partial results or `no_activities_found` if none resolve.
+- Both modes include location, season, duration, time of day, accessibility, pet and permit guidance. Read `feesApply` separately from the fee text and park entrance charges.
 
 ---
 
 ### `nps_find_events` <sub>tool</sub>
 
-- Filter by `parkCode`, `stateCode`, or `query` within a `dateStart` / `dateEnd` window (`YYYY-MM-DD`); pages by `pageNumber` and `pageSize` (1–50, default 15), not by offset
-- Each event reports scheduled and cancelled dates within the window, series dates, time slots, location, category, fees, and registration instructions and links. A registration requirement can be present even when NPS supplies no URL.
-- Errors NPS reports alongside results fold into the notice instead of failing the call
+- Combining `parkCode` and `stateCode` matches either location. Narrow by `query`, comma-separated `eventType` (e.g. `"Walk,Hike"` matches either type) or an inclusive `dateStart` / `dateEnd` window (`YYYY-MM-DD`).
+- Page events with `pageNumber` (from 1) and `pageSize` (1–50, default 15). NPS can omit historical dates.
+- `maxDates` (positive integer, default 60) limits `occurrenceDates` per event after cancellations. Check `occurrenceCount`, resume with `nextOccurrenceDate` as `dateStart` and confirm the same event ID.
+- Check `cancelledDates`, time slots, timing notes, location, types, category, fees, registration instructions and contacts even without a booking link. Notices include NPS warnings.
+
+---
+
+### `nps_find_visitor_centers` <sub>tool</sub>
+
+- Browse all centers or filter by `parkCode`, `stateCode` and `query` (default `limit` 15). Text searches rank by relevance.
+- Check center-specific hours and exceptions, amenities, directions, coordinates, phone extensions and passport stamp notes. Verify the physical address because parks can span state lines.
+
+---
+
+### `nps_get_visitation` <sub>tool</sub>
+
+- Supply 1–10 codes in `parkCode`. Use `startYear` and `endYear` for an inclusive range, either alone for one year, or neither for the latest year published nationally.
+- `reports` separates monthly recreation and non-recreation visits by unit (`seki` covers SEQU and KICA). Visits can include the same person repeatedly.
+- Check `yearsReturned` and `gaps` for coverage. Each annual total requires all twelve monthly counts for that category.
 
 ## Features
 
@@ -95,19 +119,17 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 NPS-specific:
 
-- One service wrapping the NPS Data API (`developer.nps.gov/api/v1`, `X-Api-Key` auth) across six trip-planning endpoints
-- Aggressive normalization of NPS's inconsistent payloads — numeric and boolean fields returned as strings, nested values (`campsites.totalSites`), array-typed amenity fields, and the distinct `/events` envelope with lowercased field names — coerced to clean domain types before they reach handlers
-- `nps_get_park` batches up to ten park codes into a single upstream request
+- Seven tools use the NPS Data API. Visitation uses the separate, keyless [NPS Visitor Use Statistics service](https://irmaservices.nps.gov/Stats/v1/help).
+- Park detail batches the directory lookup and requests supplemental fees only when the fees section is selected.
 - Light retry on transient upstream failures (5xx / network); a missing or invalid key fails loud and names `NPS_API_KEY`
 - Coordinates returned by `nps_find_parks` / `nps_get_park` feed weather servers (`nws-weather`, `open-meteo`) for a forecast
 
 Agent-friendly output:
 
 - Visit-planning guidance — the published [`national-parks-guide`](./skills/national-parks-guide/SKILL.md) skill checks park identity, access, reservation evidence, and event dates. It ships with plugins, npm, Docker, and MCPB, and MCP clients discover it through the Skills extension (`skill://national-parks-guide/SKILL.md`).
-- Result-set context on every response — `totalCount`, truncation (`truncated` / `shown` / `cap`), applied-filter echo, and empty-result notices reach both the structured and text surfaces
-- Many parks list no campgrounds, curated activities, or events; an empty result comes back with a notice on where else to look, never as an error
-- The `parkCode`-first workflow is encoded in every tool description; `nps_get_park` returns `missingCodes` so a wrong code self-corrects
-- Uncertainty preserved, never fabricated — missing coordinates, directions, fees, and amenity values come back `null`, not a guess; coordinates are never invented for downstream weather lookups
+- Search results include `totalCount`, applied filters, paging guidance and truncation details (`truncated`, `shown`, `cap`) on both the structured and text surfaces.
+- Notices distinguish empty searches from pages beyond the end. Many parks list few or no campgrounds, curated activities or events.
+- Missing coordinates stay unknown. Links and paragraph breaks survive conversion of NPS instructions to plain text.
 
 ## Getting started
 
@@ -173,7 +195,7 @@ Once a day and at shutdown, the server sends tool-call counts, failure types, la
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+) and an NPS Data API key.
+Building from source requires [Bun v1.5.0](https://bun.sh/) or higher. Run the built server with Node.js v24+ or Bun and an NPS Data API key.
 
 - **Clone and install:**
 
@@ -215,10 +237,10 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 
 | Directory | Purpose |
 |:---|:---|
-| `src/index.ts` | `createApp()` entry point — registers the six tools and inits the NPS service. |
+| `src/index.ts` | `createApp()` registers the eight tools and initializes the NPS service. |
 | `src/config` | Server-specific environment variable parsing and validation with Zod. |
 | `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). |
-| `src/services/nps` | NPS Data API service — HTTP client, retry boundary, error-envelope detection, and all upstream normalization. |
+| `src/services/nps` | Data API client, keyless statistics requests, retries and record normalization. |
 | `skills/` | Published visit-planning guidance for agents using the tools, also served over MCP. |
 | `framework-skills/` | Development guidance synced from the framework. |
 | `tests/` | Unit and integration tests mirroring `src/`. |
@@ -234,7 +256,7 @@ See [`AGENTS.md`](./AGENTS.md) / [`CLAUDE.md`](./CLAUDE.md) for development guid
 
 ## Data & attribution
 
-Data is retrieved from the [NPS Data API](https://developer.nps.gov/) operated by the U.S. National Park Service. Content produced by NPS employees in their official capacity is a U.S. Government work in the public domain (17 U.S.C. §§ 101 and 105). No claim to original U.S. Government works.
+Data comes from the [NPS Data API](https://developer.nps.gov/) and [NPS Visitor Use Statistics](https://irmaservices.nps.gov/Stats/v1/help), operated by the U.S. National Park Service. Content produced by NPS employees in their official capacity is a U.S. Government work in the public domain (17 U.S.C. §§ 101 and 105). No claim to original U.S. Government works.
 
 Not all content returned by the API is government-authored. Some images and materials carry third-party copyright or other restrictions — check individual item rights before reuse.
 
