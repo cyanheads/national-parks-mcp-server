@@ -15,6 +15,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NpsService } from '@/services/nps/nps-service.js';
+import { plainText } from '@/services/nps/plain-text.js';
 
 const mockFetch = vi.fn();
 
@@ -60,7 +61,11 @@ describe('NpsService', () => {
     ctx = createMockContext();
     mockFetch.mockReset();
     // Strict by default: a call no test layered a fake for fails loudly.
-    mockFetch.mockRejectedValue(new Error('unmocked fetch'));
+    mockFetch.mockImplementation(async (url: string) => {
+      if (new URL(url).pathname.endsWith('/feespasses'))
+        return okResponse({ total: '0', data: [] });
+      throw new Error('unmocked fetch');
+    });
   });
 
   describe('findParks', () => {
@@ -393,11 +398,13 @@ describe('NpsService', () => {
 
       const park = (await service.getParks(['vafo'], undefined, ctx))[0]!;
       expect(park.weatherOverview).toBe(
-        'Summers are hot. Find more detailed weather information on the Weather page.',
+        'Summers are hot. Find more detailed weather information on the Weather page. (https://example.test/w)',
       );
-      expect(park.directionsInfo).toBe('From I-76, see the driving directions page.');
+      expect(park.directionsInfo).toBe(
+        'From I-76, see the driving directions (https://example.test/d) page.',
+      );
       expect(park.entranceFees![0]!.description).toBe(
-        'Waivers are available. See additional Education Fee Waiver page.',
+        'Waivers are available. See additional Education Fee Waiver (https://example.test/e) page.',
       );
       expect(park.entrancePasses![0]!.description).toBe('Valid for one year from purchase.');
       // Out of scope: fee cost/title and the park description are passed through untouched.
@@ -468,6 +475,7 @@ describe('NpsService', () => {
 
     it('omits start when unset rather than sending start=undefined', async () => {
       mockFetch.mockResolvedValueOnce(okResponse({ total: '0', data: [] }));
+      mockFetch.mockResolvedValueOnce(okResponse({ total: '1', data: [{ parkCode: 'glac' }] }));
       await service.getAlerts({ parkCode: 'glac', limit: 20 }, ctx);
 
       const url = mockFetch.mock.calls[0]![0]! as string;
@@ -723,6 +731,7 @@ describe('NpsService', () => {
         showers: null,
         dumpStation: null,
         rvAllowed: null,
+        trailersAllowed: null,
         toilets: null,
         trashCollection: null,
       });
@@ -829,6 +838,7 @@ describe('NpsService', () => {
         dumpStation: null,
         trashCollection: false,
         rvAllowed: true,
+        trailersAllowed: null,
       });
     });
 
@@ -848,7 +858,14 @@ describe('NpsService', () => {
         trashCollection: null,
         // accessibility.rvAllowed is populated ("0") on the record, so it stays a real false.
         rvAllowed: false,
+        trailersAllowed: null,
       });
+    });
+
+    it('keeps unrecognized permission flags unknown', async () => {
+      for (const rvAllowed of ['N/A', 'unknown', '2']) {
+        expect((await amenitiesFor({}, { rvAllowed })).rvAllowed).toBeNull();
+      }
     });
 
     it('maps an empty accessibility.rvAllowed to null', async () => {
@@ -947,7 +964,7 @@ describe('NpsService', () => {
       expect(t.duration).toBe('1-3 Hours');
       expect(t.reservationRequired).toBe(true);
       expect(t.petsPermitted).toBe(false);
-      expect(t.feeDescription).toBe('Vehicle reservation required. Book');
+      expect(t.feeDescription).toBe('Vehicle reservation required. Book (https://www.nps.gov/x)');
       expect(t.season).toEqual(['Summer', 'Fall']);
     });
 
@@ -1282,7 +1299,7 @@ describe('NpsService', () => {
         ctx,
       );
       expect(result.data[0]!.description).toBe(
-        'Significant at p < 0.05 and x > 3. Ages <12 ride free; groups >20 book ahead. Bring water.',
+        'Significant at p < 0.05 and x > 3.\nAges <12 ride free; groups >20 book ahead.\nBring water.',
       );
     });
 
@@ -1313,6 +1330,7 @@ describe('NpsService', () => {
           data: [],
         }),
       );
+      mockFetch.mockResolvedValueOnce(okResponse({ total: '1', data: [{ parkCode: 'yell' }] }));
 
       const result = await service.findEvents(
         { parkCode: 'yell', pageSize: 15, pageNumber: 1 },
@@ -1324,13 +1342,15 @@ describe('NpsService', () => {
   });
 
   describe('markup stripping cost', () => {
-    /** Best-of-5 wall time (ms) for one normalization of `text` through `run`. */
-    async function bestOf(run: () => Promise<unknown>): Promise<number> {
+    /** Isolate converter CPU from fetch mocks, JSON encoding and time spent descheduled. */
+    function bestOf(text: string): number {
+      const repetitions = Math.ceil(80_000 / text.length);
       let best = Number.POSITIVE_INFINITY;
       for (let i = 0; i < 5; i++) {
-        const t0 = performance.now();
-        await run();
-        best = Math.min(best, performance.now() - t0);
+        const start = process.threadCpuUsage();
+        for (let j = 0; j < repetitions; j++) plainText(text);
+        const elapsed = process.threadCpuUsage(start);
+        best = Math.min(best, (elapsed.user + elapsed.system) / 1000 / repetitions);
       }
       return best;
     }
@@ -1346,25 +1366,18 @@ describe('NpsService', () => {
         label: "nested '<a<a…>>' tags",
         make: (n: number) => '<a'.repeat(Math.floor(n / 3)) + '>'.repeat(Math.floor(n / 3)),
       },
-    ])('stays linear on $label', async ({ make }) => {
+    ])('stays linear on $label', { timeout: 0 }, ({ make }) => {
+      // Synchronous CPU gate. Vitest can only check elapsed wall time after this returns.
       const timings: Record<number, number> = {};
-      for (const size of [5_000, 20_000, 80_000]) {
+      for (const size of [5_000, 20_000, 80_000, 320_000]) {
         const text = make(size);
-        const eventBody = okResponse({
-          total: '1',
-          errors: [],
-          data: [{ id: 'p', description: text }],
-        });
-        const parkBody = okResponse({ data: [{ parkCode: 'perf', weatherInfo: text }] });
-        timings[size] = await bestOf(async () => {
-          mockFetch.mockResolvedValueOnce(eventBody).mockResolvedValueOnce(parkBody);
-          await service.findEvents({ pageSize: 1, pageNumber: 1 }, ctx);
-          await service.getParks(['perf'], ['hours'], ctx);
-        });
+        expect(plainText(text)).toBe(text.includes('>') ? '' : text);
+        timings[size] = bestOf(text);
       }
-      // Linear growth is ~16x from 5k to 80k; quadratic backtracking is ~256x.
       expect(timings[80_000]! / timings[5_000]!).toBeLessThan(64);
       expect(timings[80_000]!).toBeLessThan(100);
+      expect(timings[320_000]! / timings[5_000]!).toBeLessThan(256);
+      expect(timings[320_000]!).toBeLessThan(400);
     });
   });
 
@@ -1380,6 +1393,9 @@ describe('NpsService', () => {
 
     it('sends literal commas for multi-value stateCode', async () => {
       mockFetch.mockResolvedValueOnce(okResponse({ total: '0', data: [] }));
+      mockFetch.mockResolvedValueOnce(
+        okResponse({ total: '2', data: [{ parkCode: 'yose' }, { parkCode: 'zion' }] }),
+      );
       await service.getAlerts({ parkCode: 'yose,zion', stateCode: 'WY,MT', limit: 20 }, ctx);
 
       const url = mockFetch.mock.calls[0]![0]! as string;

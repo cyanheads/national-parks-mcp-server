@@ -1,49 +1,59 @@
 /**
  * @fileoverview nps_get_activities — curated things to do and points of interest
  * at a park (backed by /thingstodo): title, description, duration, location,
- * accessibility, fees, pet rules, and reservation details. Single-string parkCode/stateCode;
- * at least one location filter is required.
+ * accessibility, fees, pet rules, and reservation details. Location lists are comma-separated;
+ * ID lookup returns full descriptions without location filters.
  * @module mcp-server/tools/definitions/nps-get-activities.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
-import { parseParkCode } from '@/mcp-server/tools/park-code.js';
+import {
+  missingCodes,
+  missingCodesTrailer,
+  noParksFound,
+  parseParkCodeList,
+  parseStateCodeList,
+} from '@/mcp-server/tools/park-code.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
 
 export const npsGetActivities = tool('nps_get_activities', {
   title: 'national-parks-mcp-server: get activities',
   description:
-    "Curated things to do and points of interest at a park — title, description, time commitment, location, accessibility, fees, pet rules, and reservation details. Covers the NPS editorially-curated activity list (distinct from a park's raw activity tags in nps_get_park). Accepts a single 4-letter park code or a single two-letter state code, and at least one is required. Not every park has a curated list; an empty result is not an error.",
+    'Discover curated activities by park or state, or pass activity IDs alone for full descriptions and access instructions. Results include seasonal restrictions, duration, accessibility, fees, pet rules and reservations. Some parks have only activity tags in nps_get_park.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
+    id: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Detail lookup only. Supply 1–10 activity UUIDs from previous results, in any case. Duplicates count once in results. Omit all discovery filters and paging.',
+      ),
     parkCode: z
       .string()
       .optional()
       .describe(
-        'A single park code of four ASCII letters in any case (e.g. "ACAD"). Surrounding whitespace is ignored. Get it from nps_find_parks. Provide parkCode or stateCode.',
+        'Comma-separated park codes of four ASCII letters each in any case (e.g. "ACAD,yell"). Get codes from nps_find_parks. Discovery requires parkCode or stateCode. With both, matches any listed park in any listed state.',
       ),
     stateCode: z
       .string()
       .optional()
-      .describe(
-        'A single two-letter state code (e.g. "ME"). Returns curated activities across NPS sites in that state.',
-      ),
+      .describe('Comma-separated two-letter US state or territory codes (e.g. "ME,NH").'),
     query: z
       .string()
       .optional()
       .describe(
-        'Free-text search across activity titles/descriptions (e.g. "sunrise", "hike", "tour").',
+        'Free-text search across activity titles/descriptions (e.g. "sunrise", "hike", "tour"). Multiple words can match any term. NPS ranks the best matches first.',
       ),
     limit: z
       .number()
       .int()
       .min(1)
       .max(50)
-      .default(15)
-      .describe('Maximum activities to return (1–50).'),
-    start: z.number().int().min(0).default(0).describe('Zero-based pagination offset.'),
+      .optional()
+      .describe('Maximum activities to return for discovery (1–50, default 15).'),
+    start: z.number().int().min(0).optional().describe('Zero-based discovery offset (default 0).'),
   }),
   output: z.object({
     activities: z
@@ -58,9 +68,51 @@ export const npsGetActivities = tool('nps_get_activities', {
               .string()
               .nullable()
               .describe(
-                'Requested park code if listed for this activity, otherwise its first related park code, or null if unavailable.',
+                'First related park in NPS order matching a requested park code, otherwise the first related park or null.',
               ),
             shortDescription: z.string().describe('Concise description of the activity.'),
+            longDescription: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Full NPS description on ID lookup, or null.'),
+            activityDescription: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Activity instructions on ID lookup, or null.'),
+            locationDescription: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Location and access notes on ID lookup, or null.'),
+            timeOfDayDescription: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Timing notes on ID lookup, or null.'),
+            ageDescription: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Age guidance on ID lookup, or null.'),
+            seasonDescription: z
+              .string()
+              .nullable()
+              .describe('Seasonal restrictions and access notes, or null.'),
+            durationDescription: z
+              .string()
+              .nullable()
+              .describe('Time commitment details, or null.'),
+            timeOfDay: z
+              .array(z.string())
+              .describe('Published times of day, empty when unavailable.'),
+            feesApply: z
+              .boolean()
+              .nullable()
+              .describe(
+                'NPS fee flag, or null if unknown. False does not waive entrance fees. Check the description for what the fee covers.',
+              ),
             location: z
               .string()
               .nullable()
@@ -108,9 +160,14 @@ export const npsGetActivities = tool('nps_get_activities', {
           })
           .describe('A single curated activity or point of interest.'),
       )
-      .describe('Curated activities and points of interest for the requested park/state.'),
+      .describe('Curated activities matching the requested locations or IDs.'),
   }),
   enrichment: {
+    missingIds: z
+      .array(z.string())
+      .optional()
+      .describe('Requested IDs that did not resolve individually.'),
+    missingCodes,
     totalCount: z
       .number()
       .describe('Total activities matching the filter before the limit was applied.'),
@@ -125,15 +182,20 @@ export const npsGetActivities = tool('nps_get_activities', {
       .optional()
       .describe('Activities returned in this response (populated when capped by limit).'),
     cap: z.number().optional().describe('Limit applied (populated when results were truncated).'),
-    appliedFilters: z.string().describe('Echo of parkCode/stateCode/query as applied.'),
+    appliedFilters: z.string().describe('Applied discovery filters or normalized activity IDs.'),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance on the result set: where else to look when no curated activities matched, the start value for the next page when more matched, or the way back when start ran past the end.',
+        'Guidance on the result set: park codes or activity IDs that did not resolve, park codes that could not be verified, where else to look when no curated activities matched, the start value for the next page when more matched, or the way back when start ran past the end.',
       ),
   },
   enrichmentTrailer: {
+    missingIds: {
+      render: (value) =>
+        `**Unresolved activity IDs:** ${escapeMarkdownInline((value as string[]).join(', '))}`,
+    },
+    missingCodes: missingCodesTrailer,
     notice: { render: (value) => `> ${escapeMarkdownInline(String(value))}` },
     truncated: { label: 'Truncated' },
     shown: { label: 'Shown' },
@@ -141,66 +203,107 @@ export const npsGetActivities = tool('nps_get_activities', {
     appliedFilters: { label: 'Filters' },
   },
   errors: [
+    noParksFound,
+    {
+      reason: 'invalid_activity_id',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The id array is empty, exceeds ten entries or contains an invalid UUID.',
+      recovery: 'Pass 1–10 activity UUIDs from nps_get_activities as an array.',
+    },
+    {
+      reason: 'mixed_activity_filters',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'ID lookup includes discovery filters or paging.',
+      recovery: 'Pass id alone, or omit id to discover activities by location.',
+    },
+    {
+      reason: 'no_activities_found',
+      code: JsonRpcErrorCode.NotFound,
+      when: 'None of the requested activity IDs resolved.',
+      recovery: 'Search by parkCode or stateCode and retry with IDs from those results.',
+    },
     {
       reason: 'missing_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Neither parkCode nor stateCode provided.',
+      when: 'No parkCode, stateCode or activity ID provided.',
       recovery:
-        'Provide a parkCode (e.g. "acad") or stateCode (e.g. "ME"). At least one location filter is required.',
+        'Provide parkCode (e.g. "acad") or stateCode (e.g. "ME") for discovery, or pass id alone for details.',
     },
     {
       reason: 'invalid_park_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: "parkCode isn't a single code of four ASCII letters.",
+      when: "A parkCode token isn't four ASCII letters.",
       recovery:
-        'Provide one park code of four ASCII letters in any case (e.g. "acad"). Look it up with nps_find_parks.',
+        'Provide comma-separated park codes of four ASCII letters in any case (e.g. "acad"). Look it up with nps_find_parks.',
     },
     {
       reason: 'invalid_state_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: "stateCode isn't a single two-letter code.",
-      recovery: 'Provide one two-letter state code (e.g. "ME"), not a list.',
+      when: 'A stateCode token is not a recognized US state or territory code.',
+
+      recovery: 'Provide two-letter state or territory codes, comma-separated (e.g. "ME,NH").',
     },
   ],
 
   async handler(input, ctx) {
-    // An empty string from a form client reads as omitted, so it falls through to
-    // missing_filter rather than a format error.
-    if (!input.parkCode && !input.stateCode) {
-      throw ctx.fail('missing_filter');
+    const query = input.query?.trim() || undefined;
+    if (input.id) {
+      if (
+        input.parkCode?.trim() ||
+        input.stateCode?.trim() ||
+        query ||
+        input.start !== undefined ||
+        input.limit !== undefined
+      )
+        throw ctx.fail('mixed_activity_filters');
+      if (input.id.length < 1 || input.id.length > 10) throw ctx.fail('invalid_activity_id');
+      const ids = input.id.map((value) => value.trim());
+      if (!ids.every((id) => z.guid().safeParse(id).success)) throw ctx.fail('invalid_activity_id');
+      const id = [...new Set(ids.map((value) => value.toUpperCase()))];
+      const result = await getNpsService().getThingsToDo({ id }, ctx);
+      if (!result.data.length) throw ctx.fail('no_activities_found');
+      ctx.enrich({ appliedFilters: `id=${id.join(',')}` });
+      ctx.enrich.total(result.total);
+      if (result.missingIds?.length) {
+        ctx.enrich({ missingIds: result.missingIds });
+        ctx.enrich.notice(
+          `No activities resolved for ${result.missingIds.join(', ')}. Check IDs against a fresh search.`,
+        );
+      }
+      return { activities: result.data };
     }
-    // Code-format validation runs HERE, not as a schema .regex(): a schema
-    // rejection reaches the client as -32602 invalid_arguments with only the
-    // pattern as its hint, so the declared reason and recovery never would (#12).
-    const parkCode = input.parkCode && parseParkCode(input.parkCode);
+    const { limit = 15, start = 0 } = input;
+    const stateCode = parseStateCodeList(input.stateCode);
+    const parkCode = parseParkCodeList(input.parkCode);
     if (parkCode === null) {
       throw ctx.fail(
         'invalid_park_code',
-        `parkCode "${input.parkCode}" must be a single code of four ASCII letters.`,
+        `parkCode "${input.parkCode}" must contain four ASCII letters per code, comma-separated.`,
       );
     }
-    if (input.stateCode && !/^[A-Za-z]{2}$/.test(input.stateCode)) {
+    if (stateCode === null) {
       throw ctx.fail(
         'invalid_state_code',
-        `stateCode "${input.stateCode}" must be a single two-letter code.`,
+        `stateCode "${input.stateCode}" must contain valid two-letter US state or territory codes, comma-separated.`,
       );
     }
+    if (!parkCode && !stateCode) throw ctx.fail('missing_filter');
 
     const result = await getNpsService().getThingsToDo(
       {
-        query: input.query,
+        query,
         parkCode,
-        stateCode: input.stateCode,
-        limit: input.limit,
-        start: input.start,
+        stateCode,
+        limit,
+        start,
       },
       ctx,
     );
 
     const filters = [
       parkCode ? `parkCode=${parkCode}` : null,
-      input.stateCode ? `stateCode=${input.stateCode}` : null,
-      input.query ? `query="${input.query}"` : null,
+      stateCode ? `stateCode=${stateCode}` : null,
+      query ? `query="${query}"` : null,
     ].filter(Boolean);
 
     ctx.enrich({ appliedFilters: filters.join(', ') });
@@ -208,29 +311,30 @@ export const npsGetActivities = tool('nps_get_activities', {
     ctx.log.info('Fetched activities', {
       count: result.data.length,
       total: result.total,
-      start: input.start,
+      start,
     });
 
-    const notices: string[] = [];
+    if (result.missingCodes) ctx.enrich({ missingCodes: result.missingCodes });
+    const notices: string[] = result.parkCodeNotice ? [result.parkCodeNotice] : [];
     if (result.data.length === 0) {
       // An empty page past the end is NOT an absence of activities.
       notices.push(
         result.total > 0
-          ? `No activities on this page: start=${input.start} is past the end of ${result.total} matching activity/activities. Re-request with start=0 to see them.`
+          ? `No activities on this page: start=${start} is past the end of ${result.total} matching activity/activities. Re-request with start=0 to see them.`
           : `No curated activities found for ${filters.join(', ')}. Not every park has a curated things-to-do list — try nps_get_park for the park's activity tags and description.`,
       );
     }
 
     // Every notice source composes into ONE string: ctx.enrich.truncated()
     // writes a notice internally, so a second writer would clobber the first.
-    const nextStart = input.start + result.data.length;
+    const nextStart = start + result.data.length;
     if (nextStart < result.total) {
       notices.push(
         `Showing ${result.data.length} of ${result.total} activities. Request the next page with start=${nextStart}.`,
       );
       ctx.enrich.truncated({
         shown: result.data.length,
-        cap: input.limit,
+        cap: limit,
         guidance: notices.join(' '),
       });
     } else if (notices.length > 0) {
@@ -259,6 +363,20 @@ export const npsGetActivities = tool('nps_get_activities', {
       ].filter(Boolean);
       if (meta.length > 0) lines.push(meta.join(' | '));
       if (a.shortDescription) lines.push(escapeMarkdownInline(a.shortDescription));
+      if (a.longDescription) lines.push(escapeMarkdownInline(a.longDescription));
+      if (a.activityDescription)
+        lines.push(`**Activity:** ${escapeMarkdownInline(a.activityDescription)}`);
+      if (a.ageDescription) lines.push(`**Ages:** ${escapeMarkdownInline(a.ageDescription)}`);
+      if (a.locationDescription)
+        lines.push(`**Access:** ${escapeMarkdownInline(a.locationDescription)}`);
+      if (a.seasonDescription)
+        lines.push(`**Season notes:** ${escapeMarkdownInline(a.seasonDescription)}`);
+      if (a.durationDescription)
+        lines.push(`**Duration notes:** ${escapeMarkdownInline(a.durationDescription)}`);
+      if (a.timeOfDay.length)
+        lines.push(`**Time of day:** ${escapeMarkdownInline(a.timeOfDay.join(', '))}`);
+      if (a.timeOfDayDescription)
+        lines.push(`**Timing:** ${escapeMarkdownInline(a.timeOfDayDescription)}`);
       if (a.location) lines.push(`**Location:** ${escapeMarkdownInline(a.location)}`);
       lines.push(
         `**Reservation required:** ${a.reservationRequired ? 'Yes' : 'No'} · **Pets:** ${a.petsPermitted ? 'Permitted subject to park rules' : 'Not permitted'}`,
@@ -267,9 +385,17 @@ export const npsGetActivities = tool('nps_get_activities', {
         lines.push(`**Reservation details:** ${escapeMarkdownInline(a.reservationDescription)}`);
       if (a.petsDescription)
         lines.push(`**Pet rules:** ${escapeMarkdownInline(a.petsDescription)}`);
-      lines.push(
-        `**Fee:** ${escapeMarkdownInline(a.feeDescription ?? 'None listed (verify on the park page)')}`,
-      );
+      const fee =
+        a.feesApply === null
+          ? 'Unspecified'
+          : a.feesApply
+            ? a.feeDescription
+              ? 'Yes'
+              : 'Applies, amount not published'
+            : 'None indicated for this activity (entrance fees may apply)';
+      lines.push(`**Fees apply:** ${fee}`);
+      if (a.feeDescription)
+        lines.push(`**Fee details:** ${escapeMarkdownInline(a.feeDescription)}`);
       if (a.accessibility)
         lines.push(`**Accessibility:** ${escapeMarkdownInline(a.accessibility)}`);
       if (a.latitude != null && a.longitude != null) {

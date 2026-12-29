@@ -10,14 +10,20 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import { operatingHours, renderOperatingHours } from '@/mcp-server/tools/operating-hours.js';
-import { parseParkCodeList } from '@/mcp-server/tools/park-code.js';
+import {
+  missingCodes,
+  missingCodesTrailer,
+  noParksFound,
+  parseParkCodeList,
+  parseStateCodeList,
+} from '@/mcp-server/tools/park-code.js';
+import type { NpsCampground } from '@/services/nps/campgrounds.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
-import type { NpsCampground } from '@/services/nps/types.js';
 
 export const npsFindCampgrounds = tool('nps_find_campgrounds', {
   title: 'national-parks-mcp-server: find campgrounds',
   description:
-    'Campgrounds at a park or across a state: operating schedules and dated exceptions, site counts and electrical hookup inventory, amenities and RV access, RV and trailer length limits, accessibility, fees, and reservation guidance. Use the booking page to check date-specific availability. Get park codes from nps_find_parks. Some parks list lodging or backcountry permits instead of NPS-managed campgrounds; an empty result is not an error.',
+    'Campgrounds at a park or across a state, with schedules and dated exceptions, site counts, hookups, seasonal amenities, RV and trailer rules, road access, accessibility, fire guidance, fees and reservations. Check nps_get_alerts for temporary restrictions and the booking page for date-specific availability. Get park codes from nps_find_parks. Some parks list lodging or backcountry permits instead of NPS-managed campgrounds.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     parkCode: z
@@ -36,7 +42,7 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
       .string()
       .optional()
       .describe(
-        'Free-text search across campground names/descriptions (e.g. "river", "group", "rv").',
+        'Free-text search across campground names/descriptions (e.g. "river", "group", "rv"). Multiple words can match any term. NPS ranks the best matches first.',
       ),
     limit: z
       .number()
@@ -103,6 +109,24 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
               .number()
               .nullable()
               .describe('Maximum trailer length in feet, or null if unspecified.'),
+            rvInfo: z
+              .string()
+              .nullable()
+              .describe(
+                'NPS vehicle guidance, or null. Read alongside RV and trailer flags, which may differ from the notes.',
+              ),
+            accessRoads: z
+              .array(z.string().describe('NPS road classification.'))
+              .nullable()
+              .describe(
+                'Road access in published order, including “No Roads”, or null if unspecified.',
+              ),
+            fireAndStovePolicy: z
+              .string()
+              .nullable()
+              .describe(
+                'NPS fire and stove guidance, or null. Facilities alone do not establish permission. Check nps_get_alerts for temporary restrictions.',
+              ),
             operatingHours: operatingHours.describe(
               'Published campground operating schedules, including dated exceptions. May be empty.',
             ),
@@ -124,6 +148,83 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
               .string()
               .nullable()
               .describe('Title of the same first fee, or null if unspecified.'),
+            fees: z
+              .array(
+                z
+                  .object({
+                    cost: z
+                      .string()
+                      .describe('Amount in US dollars, e.g. "30.00". Empty if unspecified.'),
+                    title: z.string().describe('Published fee category, empty if unspecified.'),
+                    description: z
+                      .string()
+                      .describe('Plain-text fee details, empty if unspecified.'),
+                  })
+                  .describe('One campground fee category.'),
+              )
+              .describe('All published campground fees in NPS order. May be empty.'),
+            amenityDetails: z
+              .object({
+                potableWater: z
+                  .string()
+                  .nullable()
+                  .describe('Potable water as listed by NPS, or null if unspecified.'),
+                showers: z
+                  .string()
+                  .nullable()
+                  .describe('Showers as listed by NPS, or null if unspecified.'),
+                dumpStation: z
+                  .string()
+                  .nullable()
+                  .describe('Dump station as listed by NPS, or null if unspecified.'),
+                toilets: z
+                  .string()
+                  .nullable()
+                  .describe('Toilets as listed by NPS, or null if unspecified.'),
+                trashCollection: z
+                  .string()
+                  .nullable()
+                  .describe('Trash collection as listed by NPS, or null if unspecified.'),
+                foodStorageLockers: z
+                  .string()
+                  .nullable()
+                  .describe('Food storage lockers as listed by NPS, or null if unspecified.'),
+                cellPhoneReception: z
+                  .string()
+                  .nullable()
+                  .describe('Cell phone reception as listed by NPS, or null if unspecified.'),
+                campStore: z
+                  .string()
+                  .nullable()
+                  .describe('Camp store as listed by NPS, or null if unspecified.'),
+                firewoodForSale: z
+                  .string()
+                  .nullable()
+                  .describe('Firewood for sale as listed by NPS, or null if unspecified.'),
+                laundry: z
+                  .string()
+                  .nullable()
+                  .describe('Laundry as listed by NPS, or null if unspecified.'),
+                amphitheater: z
+                  .string()
+                  .nullable()
+                  .describe('Amphitheater as listed by NPS, or null if unspecified.'),
+                iceForSale: z
+                  .string()
+                  .nullable()
+                  .describe('Ice for sale as listed by NPS, or null if unspecified.'),
+                internet: z
+                  .string()
+                  .nullable()
+                  .describe('Internet as listed by NPS, or null if unspecified.'),
+                hostOnsite: z
+                  .string()
+                  .nullable()
+                  .describe('Host onsite as listed by NPS, or null if unspecified.'),
+              })
+              .describe(
+                'NPS wording, including seasonal limits and conflicting entries, in published order.',
+              ),
             amenities: z
               .object({
                 potableWater: z
@@ -143,7 +244,15 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
                 rvAllowed: z
                   .boolean()
                   .nullable()
-                  .describe('RVs permitted, or null when NPS published no value.'),
+                  .describe(
+                    'RVs permitted, or null when NPS published no value or an unknown flag.',
+                  ),
+                trailersAllowed: z
+                  .boolean()
+                  .nullable()
+                  .describe(
+                    'Trailers permitted independently of RV access, or null when NPS published no value or an unknown flag.',
+                  ),
                 toilets: z
                   .boolean()
                   .nullable()
@@ -158,7 +267,7 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
                   ),
               })
               .describe(
-                "Key amenities: true, false, or null when NPS published no value (unknown, not absent). The campground's NPS page has the full amenity list.",
+                'True includes seasonal service. See amenityDetails for seasonal limits and types. False means unavailable and null means unknown.',
               ),
             accessibility: z
               .string()
@@ -176,6 +285,7 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
       .describe('Campgrounds at the requested park(s)/state(s).'),
   }),
   enrichment: {
+    missingCodes,
     totalCount: z
       .number()
       .describe('Total campgrounds matching the filter before the limit was applied.'),
@@ -195,10 +305,11 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
       .string()
       .optional()
       .describe(
-        'Guidance on the result set: where else to look when no campgrounds matched, the start value for the next page when more matched, or the way back when start ran past the end.',
+        'Guidance on the result set: park codes that did not resolve or could not be verified, where else to look when no campgrounds matched, the start value for the next page when more matched, or the way back when start ran past the end.',
       ),
   },
   enrichmentTrailer: {
+    missingCodes: missingCodesTrailer,
     notice: { render: (value) => `> ${escapeMarkdownInline(String(value))}` },
     truncated: { label: 'Truncated' },
     shown: { label: 'Shown' },
@@ -206,6 +317,7 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
     appliedFilters: { label: 'Filters' },
   },
   errors: [
+    noParksFound,
     {
       reason: 'invalid_park_code',
       code: JsonRpcErrorCode.ValidationError,
@@ -216,15 +328,14 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
     {
       reason: 'invalid_state_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: "A stateCode token isn't two letters.",
+      when: 'A stateCode token is not a recognized US state or territory code.',
       recovery: 'Provide two-letter state codes, comma-separated.',
     },
   ],
 
   async handler(input, ctx) {
-    // Code-format validation runs HERE, not as a schema .regex(): a schema
-    // rejection reaches the client as -32602 invalid_arguments with only the
-    // pattern as its hint, so the declared reason and recovery never would (#3).
+    const query = input.query?.trim() || undefined;
+    const stateCode = parseStateCodeList(input.stateCode);
     const parkCode = parseParkCodeList(input.parkCode);
     if (parkCode === null) {
       throw ctx.fail(
@@ -232,18 +343,18 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
         `parkCode "${input.parkCode}" must contain four ASCII letters per code, comma-separated.`,
       );
     }
-    if (input.stateCode && !input.stateCode.split(',').every((t) => /^[A-Za-z]{2}$/.test(t))) {
+    if (stateCode === null) {
       throw ctx.fail(
         'invalid_state_code',
-        `stateCode "${input.stateCode}" must be two-letter code(s), comma-separated.`,
+        `stateCode "${input.stateCode}" must contain valid two-letter US state or territory codes, comma-separated.`,
       );
     }
 
     const result = await getNpsService().findCampgrounds(
       {
-        query: input.query,
+        query,
         parkCode,
-        stateCode: input.stateCode,
+        stateCode,
         limit: input.limit,
         start: input.start,
       },
@@ -252,8 +363,8 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
 
     const filters = [
       parkCode ? `parkCode=${parkCode}` : null,
-      input.stateCode ? `stateCode=${input.stateCode}` : null,
-      input.query ? `query="${input.query}"` : null,
+      stateCode ? `stateCode=${stateCode}` : null,
+      query ? `query="${query}"` : null,
     ].filter(Boolean);
 
     ctx.enrich({ appliedFilters: filters.length > 0 ? filters.join(', ') : 'none' });
@@ -264,7 +375,8 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
       start: input.start,
     });
 
-    const notices: string[] = [];
+    if (result.missingCodes) ctx.enrich({ missingCodes: result.missingCodes });
+    const notices: string[] = result.parkCodeNotice ? [result.parkCodeNotice] : [];
     if (result.data.length === 0) {
       // An empty page past the end is NOT an absence of campgrounds.
       notices.push(
@@ -305,15 +417,33 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
       );
       if (c.description) lines.push(escapeMarkdownInline(c.description));
       lines.push(`**Amenities:** ${amenityLine(c)}`);
+      const d = c.amenityDetails;
+      lines.push(
+        [
+          `Food storage lockers: ${escapeMarkdownInline(d.foodStorageLockers ?? 'Unknown')}`,
+          `Cell phone reception: ${escapeMarkdownInline(d.cellPhoneReception ?? 'Unknown')}`,
+          `Camp store: ${escapeMarkdownInline(d.campStore ?? 'Unknown')}`,
+          `Firewood for sale: ${escapeMarkdownInline(d.firewoodForSale ?? 'Unknown')}`,
+          `Laundry: ${escapeMarkdownInline(d.laundry ?? 'Unknown')}`,
+          `Amphitheater: ${escapeMarkdownInline(d.amphitheater ?? 'Unknown')}`,
+          `Ice for sale: ${escapeMarkdownInline(d.iceForSale ?? 'Unknown')}`,
+          `Internet: ${escapeMarkdownInline(d.internet ?? 'Unknown')}`,
+          `Host onsite: ${escapeMarkdownInline(d.hostOnsite ?? 'Unknown')}`,
+        ].join(' · '),
+      );
+      lines.push(
+        `**Access roads:** ${c.accessRoads?.map((road) => escapeMarkdownInline(road)).join('; ') ?? 'Unknown'}`,
+      );
+      if (c.fireAndStovePolicy)
+        lines.push(`**Fire and stove guidance:** ${escapeMarkdownInline(c.fireAndStovePolicy)}`);
       lines.push(
         `**Electrical hookup sites:** ${siteCount(c.electricalHookupSites)}`,
         `**Site types:** Tent-only: ${siteCount(c.siteTypes.tentOnly)} · RV-only: ${siteCount(c.siteTypes.rvOnly)} · Group: ${siteCount(c.siteTypes.group)} · Walk/boat-to: ${siteCount(c.siteTypes.walkBoatTo)} · Horse: ${siteCount(c.siteTypes.horse)}`,
         `**RV max length:** ${c.rvMaxLengthFt === null ? 'Unspecified' : `${c.rvMaxLengthFt} ft`}`,
-        `**Trailer max length:** ${c.trailerMaxLengthFt === null ? 'Unspecified' : `${c.trailerMaxLengthFt} ft`}`,
+        `**Trailer max length:** ${c.trailerMaxLengthFt !== null ? `${c.trailerMaxLengthFt} ft` : c.amenities.trailersAllowed === false ? 'Not allowed' : 'Unspecified'}`,
       );
-      const fee = c.fee === null ? 'Unspecified' : `$${escapeMarkdownInline(c.fee)}`;
-      const feeTitle = c.feeTitle === null ? '' : ` · ${escapeMarkdownInline(c.feeTitle)}`;
-      lines.push(`**First campground fee NPS lists:** ${fee}${feeTitle}`);
+      if (c.rvInfo) lines.push(`**Vehicle notes:** ${escapeMarkdownInline(c.rvInfo)}`);
+      renderFees(lines, c);
       if (c.reservationInfo)
         lines.push(`**Reservations:** ${escapeMarkdownInline(c.reservationInfo)}`);
       if (c.reservationUrl) lines.push(markdownLink('Book', c.reservationUrl));
@@ -326,6 +456,9 @@ export const npsFindCampgrounds = tool('nps_find_campgrounds', {
       renderOperatingHours(lines, c.operatingHours);
       lines.push('');
     }
+    lines.push(
+      'Check nps_get_alerts for temporary fire restrictions. Facilities alone do not establish permission to light a fire.',
+    );
     return [{ type: 'text', text: lines.join('\n').trimEnd() }];
   },
 });
@@ -343,13 +476,45 @@ function siteCount(value: number | null): string {
  * An amenity NPS published no value for reads Unknown, never No. */
 function amenityLine(c: NpsCampground): string {
   const a = c.amenities;
+  const d = c.amenityDetails;
   const yn = (b: boolean | null) => (b === null ? 'Unknown' : b ? 'Yes' : 'No');
+  function service(flag: boolean | null, detail: string | null) {
+    const status = yn(flag);
+    if (!detail) return status;
+    const wording = escapeMarkdownInline(detail);
+    return detail === status || detail.startsWith(`${status} - `)
+      ? wording
+      : `${status} (${wording})`;
+  }
   return [
-    `Potable water: ${yn(a.potableWater)}`,
-    `Showers: ${yn(a.showers)}`,
-    `Dump station: ${yn(a.dumpStation)}`,
+    `Potable water: ${service(a.potableWater, d.potableWater)}`,
+    `Showers: ${service(a.showers, d.showers)}`,
+    `Dump station: ${service(a.dumpStation, d.dumpStation)}`,
     `RV allowed: ${yn(a.rvAllowed)}`,
-    `Toilets: ${yn(a.toilets)}`,
-    `Trash collection: ${yn(a.trashCollection)}`,
+    `Toilets: ${service(a.toilets, d.toilets)}`,
+    `Trash collection: ${service(a.trashCollection, d.trashCollection)}`,
+    `Trailers allowed: ${yn(a.trailersAllowed)}`,
   ].join(' · ');
+}
+
+function renderFees(lines: string[], c: NpsCampground) {
+  function category(cost: string | null, title: string | null) {
+    const price = cost?.trim() ? `$${escapeMarkdownInline(cost)}` : 'Unspecified';
+    return title?.trim() ? `${price} · ${escapeMarkdownInline(title)}` : price;
+  }
+  const first = c.fees[0];
+  if (!first) {
+    lines.push(`**Campground fees:** ${category(c.fee, c.feeTitle)}`);
+    return;
+  }
+  lines.push('**Campground fees:**');
+  if ((first.cost.trim() || null) !== c.fee || (first.title.trim() || null) !== c.feeTitle) {
+    lines.push(`First listed fee: ${category(c.fee, c.feeTitle)}`);
+  }
+  for (const fee of c.fees) {
+    lines.push(
+      `- ${category(fee.cost, fee.title)}${fee.description ? ` — ${escapeMarkdownInline(fee.description)}` : ''}`,
+    );
+  }
+  lines.push('');
 }

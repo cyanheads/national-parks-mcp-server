@@ -14,7 +14,7 @@ import {
 } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { npsGetPark } from '@/mcp-server/tools/definitions/nps-get-park.tool.js';
-import type { NpsParkDetail } from '@/services/nps/types.js';
+import type { NpsParkDetail } from '@/services/nps/park-detail.js';
 
 vi.mock('@/services/nps/nps-service.js', () => ({
   getNpsService: vi.fn(),
@@ -47,7 +47,7 @@ function makeDetail(overrides?: Partial<NpsParkDetail>): NpsParkDetail {
     entrancePasses: [],
     operatingHours: [],
     contacts: {
-      phoneNumbers: [{ phoneNumber: '209-555-0100', type: 'Voice' }],
+      phoneNumbers: [{ phoneNumber: '209-555-0100', type: 'Voice', extension: null }],
       emailAddresses: [],
     },
     images: [{ url: 'https://img/1.jpg', altText: 'Valley', title: 'El Capitan' }],
@@ -368,17 +368,136 @@ describe('nps_get_park', () => {
       expect(text).toContain('**Weather:** Variable by season.');
     });
 
+    it.each<{ fields: ('contacts' | 'directions')[] | undefined }>([
+      { fields: undefined },
+      { fields: ['contacts'] },
+      { fields: ['directions'] },
+      { fields: [] },
+    ])('projects addresses and extensions (%j)', async ({ fields }) => {
+      upstream({
+        ...yose,
+        addresses: [
+          {
+            type: 'Physical',
+            line1: 'Beach Road',
+            line2: ' ',
+            line3: 'Suite 2',
+            postalCode: '00221',
+          },
+          { type: 'Mailing', line1: 'PO Box 7' },
+        ],
+        contacts: {
+          phoneNumbers: [
+            { type: 'Voice', phoneNumber: '555', extension: '0021' },
+            { type: 'Fax', phoneNumber: '556', extension: ' ' },
+            { phoneNumber: '557', extension: '0' },
+          ],
+        },
+      });
+      http.route({
+        match: /\/feespasses\?/,
+        respond: Response.json({ data: [{ parkCode: 'yose', fees: [] }] }),
+      });
+      const result = await runToolContract(npsGetPark, { parkCode: ['yose'], fields });
+      const park = npsGetPark.output.parse(result.structuredContent).parks[0]!;
+      const text = contentText(result);
+      if (!fields || fields.includes('directions')) {
+        expect(park.addresses).toMatchObject([
+          { type: 'Physical', lines: ['Beach Road', 'Suite 2'], postalCode: '00221' },
+          { type: 'Mailing', lines: ['PO Box 7'] },
+        ]);
+        expect(text).toMatch(/Physical.*Beach Road.*Suite 2.*00221/);
+        expect(text).toMatch(/Mailing.*PO Box 7/);
+      } else {
+        expect(park).not.toHaveProperty('addresses');
+        expect(text).not.toContain('Beach Road');
+      }
+      if (!fields || fields.includes('contacts')) {
+        expect(park.contacts?.phoneNumbers.map((n) => n.extension)).toEqual(['0021', null, '0']);
+        expect(text).toContain('555 ext. 0021 (Voice), 556 (Fax), 557 ext. 0');
+      } else {
+        expect(park).not.toHaveProperty('contacts');
+        expect(text).not.toContain('555');
+      }
+    });
+
+    it('adds a fee season and combines missing supplemental and park data', async () => {
+      upstream(
+        { ...yose, entranceFees: [{ title: 'Vehicle', cost: '25', description: 'Car' }] },
+        { parkCode: 'zion' },
+      );
+      http.route({
+        match: /\/feespasses\?parkCode=yose,zion&limit=2/,
+        respond: Response.json({
+          data: [
+            {
+              parkCode: 'yose',
+              fees: [
+                {
+                  entranceFeeType: 'Vehicle',
+                  cost: '25',
+                  description: 'Car',
+                  startDate: { holiday: 'Memorial Day' },
+                  endDate: { month: 9, day: 20 },
+                  exceptions: 'Except weekends',
+                  recGovPurchaseUrl: 'https://example.org/pay',
+                },
+              ],
+              cashless: 'Depends on Location',
+              timedEntryHeading: 'N/A',
+              timedEntryDescription: 'Reserve ahead',
+              isInteragencyPassAccepted: false,
+            },
+          ],
+        }),
+      });
+      const result = await runToolContract(npsGetPark, {
+        parkCode: ['yose', 'zion', 'zzzz'],
+        fields: ['fees'],
+      });
+      expect(result.structuredContent).toMatchObject({
+        parks: [
+          {
+            entranceFees: [
+              {
+                season: { startDate: { holiday: 'Memorial Day' }, endDate: { month: 9, day: 20 } },
+              },
+            ],
+            timedEntry: { heading: null, description: 'Reserve ahead' },
+            interagencyPassAccepted: false,
+          },
+          { parkCode: 'zion' },
+        ],
+        notice: expect.stringMatching(/zzzz.*zion/),
+      });
+      const text = contentText(result);
+      for (const value of [
+        'Memorial Day',
+        '09-20',
+        'Except weekends',
+        'https://example.org/pay',
+        'Depends on Location',
+        'Reserve ahead',
+        'zzzz',
+        'zion',
+      ])
+        expect(text).toContain(value);
+    });
+
     it('returns the directions pair when fields is omitted', async () => {
       upstream(yose);
+      http.route({ match: /\/feespasses\?/, respond: Response.json({ data: [] }) });
 
       const result = await runToolContract(npsGetPark, { parkCode: ['yose'] });
       const park = (result.structuredContent as { parks: Record<string, unknown>[] }).parks[0]!;
       expect(park.directionsInfo).toBe('Via CA-140 from Merced.');
+      expect(park.addresses).toEqual([]);
       expect(park.directionsUrl).toBe('https://www.nps.gov/yose/planyourvisit/directions.htm');
       expect(contentText(result as never)).toContain('**Directions:** Via CA-140 from Merced.');
     });
 
     it('strips markup from weather and fee descriptions on both surfaces', async () => {
+      http.route({ match: /\/feespasses\?/, respond: Response.json({ data: [] }) });
       upstream(
         {
           parkCode: 'vafo',
@@ -415,15 +534,17 @@ describe('nps_get_park', () => {
         }
       ).parks;
       expect(parks[0]!.weatherOverview).toBe(
-        'Find more detailed weather information on the Weather page.',
+        'Find more detailed weather information on the Weather page. (https://www.nps.gov/vafo/planyourvisit/weather.htm)',
       );
       expect(parks[1]!.entranceFees[0]!.description).toBe(
-        'See additional Education Fee Waiver page.',
+        'See additional Education Fee Waiver (https://www.nps.gov/grte/planyourvisit/eduwaiver.htm) page.',
       );
       const text = contentText(result as never);
       expect(text).not.toContain('<a');
       expect(text).toContain('on the Weather page.');
-      expect(text).toContain('See additional Education Fee Waiver page.');
+      expect(text).toContain('See additional Education Fee Waiver');
+      expect(text).toContain('https://www.nps.gov/grte/planyourvisit/eduwaiver.htm');
+      expect(text).toContain('https://www.nps.gov/vafo/planyourvisit/weather.htm');
     });
 
     it('advertises the directions pair as optional and nullable', () => {

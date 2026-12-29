@@ -10,7 +10,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import MarkdownIt from 'markdown-it';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { npsFindEvents } from '@/mcp-server/tools/definitions/nps-find-events.tool.js';
-import type { NpsEvent, NpsEventsResult } from '@/services/nps/types.js';
+import type { NpsEvent, NpsEventsResult } from '@/services/nps/events.js';
 
 vi.mock('@/services/nps/nps-service.js', () => ({
   getNpsService: vi.fn(),
@@ -37,6 +37,11 @@ function makeEvent(overrides?: Partial<NpsEvent>): NpsEvent {
     dateStart: '2026-07-04',
     dateEnd: '2026-07-04',
     occurrenceDates: ['2026-07-04'],
+    occurrenceCount: 1,
+    seriesEndDate: null,
+    timeInfo: null,
+    types: [],
+    contact: null,
     cancelledDates: [],
     isRecurring: false,
     times: [{ timeStart: '02:00 PM', timeEnd: '02:30 PM' }],
@@ -440,7 +445,7 @@ describe('nps_find_events', () => {
 
       expect(result.isError).toBeFalsy();
       expect((result.structuredContent as { appliedFilters: string }).appliedFilters).toBe(
-        'parkCode=yell, dates=today to 2026-08-03',
+        'parkCode=yell, dateEnd=2026-08-03',
       );
     });
 
@@ -466,12 +471,55 @@ describe('nps_find_events', () => {
     });
   });
 
-  /* ----------------------------------------------------------------------- *
-   * #9 — the truncated flag reaches both client surfaces. Asserted on the
-   * runToolContract result: getEnrichment() reads the raw store, which holds
-   * truncated: true even when the output parse strips it.
-   * ----------------------------------------------------------------------- */
+  describe('event types and date windows', () => {
+    it.each(['Walk,unknown', 'Walk,', ' ,Hike', 'Talk,,Ride'])(
+      'rejects an invalid type list %s',
+      async (eventType) => {
+        const result = await runToolContract(npsFindEvents, { eventType });
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            data: {
+              reason: 'invalid_event_type',
+              recovery: { hint: expect.stringContaining('Management/Planning') },
+            },
+          },
+        });
+        expect(contentText(result)).toMatch(/Recovery: .*Children’s Program/);
+        expect(findEvents).not.toHaveBeenCalled();
+      },
+    );
 
+    it.each([0, -1, 1.5])('refuses maxDates=%s before fetching', async (maxDates) => {
+      const result = await runToolContract(npsFindEvents, { maxDates });
+      expect(result.isError).toBe(true);
+      expect(findEvents).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ dateStart: '2026-06-30' }, true],
+      [{ dateEnd: '2026-06-30' }, true],
+      [{ dateStart: '2026-06-30', dateEnd: '2026-07-02' }, true],
+      [{ dateStart: '2026-07-01' }, false],
+      [{ dateEnd: '2026-07-02' }, false],
+      [{ eventType: '  ' }, false],
+    ] as const)('warns only about historical windows %j', async (args, past) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-07-01T12:00:00Z'));
+      try {
+        findEvents.mockResolvedValueOnce(makeResult({ total: 0, data: [] }));
+        const result = await runToolContract(npsFindEvents, args);
+        expect(contentText(result).includes('historical')).toBe(past);
+        if ('dateEnd' in args && args.dateEnd === '2026-06-30') {
+          expect(contentText(result)).toContain('both bounds');
+          expect(contentText(result)).not.toContain('today to');
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  /** #9 — getEnrichment() alone would miss a flag stripped by the output parse. */
   describe('truncated flag on the client surfaces', () => {
     it.each([
       [1, 2],

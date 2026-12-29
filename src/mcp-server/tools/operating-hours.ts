@@ -71,6 +71,9 @@ export function renderOperatingHours(
 }
 
 function renderWeekdays(hours: z.infer<typeof weekdayHours>): string {
+  if (Object.values(hours).every((value) => value === hours.monday)) {
+    return `Every day ${escapeMarkdownInline(hours.monday || 'unknown')}`;
+  }
   return Object.entries(hours)
     .map(
       ([day, value]) =>

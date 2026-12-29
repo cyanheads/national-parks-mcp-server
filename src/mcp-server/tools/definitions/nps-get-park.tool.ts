@@ -1,6 +1,6 @@
 /**
  * @fileoverview nps_get_park — the trip-planning hub. Full (trimmed) detail for
- * up to 10 parks by parkCode in one batched upstream call: description,
+ * up to 10 parks by parkCode, including batched fee details: description,
  * activities/topics, fees & passes, hours, contacts, directions, weather, images.
  * @module mcp-server/tools/definitions/nps-get-park.tool
  */
@@ -11,6 +11,8 @@ import { escapeMarkdownInline, markdownImage, markdownLink } from '@cyanheads/mc
 import { operatingHours, renderOperatingHours } from '@/mcp-server/tools/operating-hours.js';
 import { parseParkCode } from '@/mcp-server/tools/park-code.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
+import { addresses, phoneNumbers, renderAddresses, renderPhones } from '../contact.js';
+import { feeFields, parkFeeFields, renderFeeDetails, renderParkFees } from '../park-fees.js';
 
 export const npsGetPark = tool('nps_get_park', {
   title: 'national-parks-mcp-server: get park detail',
@@ -55,6 +57,11 @@ export const npsGetPark = tool('nps_get_park', {
               .describe(
                 'NPS free-text weather/seasonal overview for the park, or null. General seasonal guidance, not a forecast.',
               ),
+            addresses: addresses
+              .optional()
+              .describe(
+                'Addresses in the directions section. A physical address may be headquarters. Follow directionsInfo for visitor access.',
+              ),
             directionsInfo: z
               .string()
               .optional()
@@ -80,6 +87,7 @@ export const npsGetPark = tool('nps_get_park', {
               .describe(
                 'Topic names — what the park is about, e.g. "Volcanoes", "Civil War" (included unless fields excludes "topics").',
               ),
+            ...parkFeeFields,
             entranceFees: z
               .array(
                 z
@@ -91,6 +99,7 @@ export const npsGetPark = tool('nps_get_park', {
                       ),
                     title: z.string().describe('Fee title (e.g. "Entrance - Private Vehicle").'),
                     description: z.string().describe('What the fee covers and for how long.'),
+                    ...feeFields,
                   })
                   .describe('A single entrance fee category.'),
               )
@@ -115,20 +124,11 @@ export const npsGetPark = tool('nps_get_park', {
             operatingHours: operatingHours
               .optional()
               .describe(
-                'Operating hours by area/season (included unless fields excludes "hours"). May be empty.',
+                'Park hours by area/season (included unless fields excludes "hours"). Use nps_find_visitor_centers for individual center schedules.',
               ),
             contacts: z
               .object({
-                phoneNumbers: z
-                  .array(
-                    z
-                      .object({
-                        phoneNumber: z.string().describe('The number.'),
-                        type: z.string().describe('Type (e.g. "Voice", "Fax").'),
-                      })
-                      .describe('A single phone contact.'),
-                  )
-                  .describe('Phone contacts. May be empty.'),
+                phoneNumbers,
                 emailAddresses: z
                   .array(
                     z
@@ -176,7 +176,7 @@ export const npsGetPark = tool('nps_get_park', {
     notice: z
       .string()
       .optional()
-      .describe('Guidance when one or more codes did not resolve, or when none did.'),
+      .describe('Unresolved codes or unavailable supplemental fee details.'),
   },
   enrichmentTrailer: {
     notice: { render: (value) => `> ${escapeMarkdownInline(String(value))}` },
@@ -235,10 +235,22 @@ export const npsGetPark = tool('nps_get_park', {
     const missing = codes.filter((c) => !returnedCodes.has(c));
 
     ctx.enrich({ requestedCount: codes.length, returnedCount: parks.length });
+    const notices: string[] = [];
     if (missing.length > 0) {
       ctx.enrich({ missingCodes: missing });
-      ctx.enrich.notice(`Codes not found: ${missing.join(', ')}. Verify with nps_find_parks.`);
+      notices.push(`Codes not found: ${missing.join(', ')}. Verify with nps_find_parks.`);
     }
+    const incomplete = parks.filter(
+      (p) =>
+        p.entranceFees &&
+        (p.interagencyPassAccepted === undefined ||
+          p.entranceFees.some((f) => f.season === undefined)),
+    );
+    if (incomplete.length)
+      notices.push(
+        `Supplemental fee details are incomplete for ${incomplete.map((p) => p.parkCode).join(', ')}. Check each park page for current fees and restrictions.`,
+      );
+    if (notices.length) ctx.enrich.notice(notices.join(' '));
     ctx.log.info('Fetched park detail', {
       requested: codes.length,
       returned: parks.length,
@@ -263,6 +275,7 @@ export const npsGetPark = tool('nps_get_park', {
       renderFees(lines, p);
       if (p.operatingHours) renderOperatingHours(lines, p.operatingHours);
       renderContacts(lines, p);
+      if (p.addresses) renderAddresses(lines, p.addresses);
       if (p.directionsInfo)
         lines.push('', `**Directions:** ${escapeMarkdownInline(p.directionsInfo)}`);
       if (p.directionsUrl) lines.push(markdownLink('Directions page', p.directionsUrl));
@@ -299,11 +312,14 @@ type ParkDetailItem = z.infer<typeof npsGetPark.output>['parks'][number];
 function renderFees(lines: string[], p: ParkDetailItem): void {
   if (p.entranceFees && p.entranceFees.length > 0) {
     lines.push('', '**Entrance fees:**');
-    for (const f of p.entranceFees)
+    for (const f of p.entranceFees) {
       lines.push(
         `- ${escapeMarkdownInline(f.title)}: $${escapeMarkdownInline(f.cost)} — ${escapeMarkdownInline(f.description)}`,
       );
+      renderFeeDetails(lines, f);
+    }
   }
+  renderParkFees(lines, p);
   if (p.entrancePasses && p.entrancePasses.length > 0) {
     lines.push('', '**Passes:**');
     for (const f of p.entrancePasses)
@@ -315,11 +331,7 @@ function renderFees(lines: string[], p: ParkDetailItem): void {
 
 function renderContacts(lines: string[], p: ParkDetailItem): void {
   if (!p.contacts) return;
-  const phones = p.contacts.phoneNumbers.map(
-    (n) =>
-      `${escapeMarkdownInline(n.phoneNumber)}${n.type ? ` (${escapeMarkdownInline(n.type)})` : ''}`,
-  );
+  renderPhones(lines, p.contacts.phoneNumbers);
   const emails = p.contacts.emailAddresses.map((e) => escapeMarkdownInline(e.emailAddress));
-  if (phones.length > 0) lines.push('', `**Phone:** ${phones.join(', ')}`);
   if (emails.length > 0) lines.push(`**Email:** ${emails.join(', ')}`);
 }

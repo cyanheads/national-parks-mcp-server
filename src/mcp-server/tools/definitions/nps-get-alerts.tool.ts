@@ -9,7 +9,13 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
-import { parseParkCodeList } from '@/mcp-server/tools/park-code.js';
+import {
+  missingCodes,
+  missingCodesTrailer,
+  noParksFound,
+  parseParkCodeList,
+  parseStateCodeList,
+} from '@/mcp-server/tools/park-code.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
 import type { NpsAlert } from '@/services/nps/types.js';
 
@@ -34,7 +40,7 @@ const CATEGORY_FILTER_FETCH_LIMIT = 1000;
 export const npsGetAlerts = tool('nps_get_alerts', {
   title: 'national-parks-mcp-server: get alerts',
   description:
-    'Current alerts for a park or a whole state — closures, hazards, caution notices, and information — with category and recency surfaced first so "is anything closed at Glacier right now?" is answered at a glance. Get park codes from nps_find_parks, or pass a stateCode for a statewide "what\'s closed" sweep. Returns most-recent-first. An empty result with totalCount 0 means no active alerts match the request (with category or query set, alerts outside that filter may still be active); an empty page with a non-zero totalCount means start ran past the end of the matches. Closures and road conditions change daily.',
+    'Current alerts for a park or a whole state — closures, hazards, caution notices, and information — with category and recency surfaced first so "is anything closed at Glacier right now?" is answered at a glance. Get park codes from nps_find_parks, or pass a stateCode for a statewide "what\'s closed" sweep. Returns most-recent-first. An empty result with totalCount 0 means no active alerts match the request (with category or query set, alerts outside that filter may still be active); an empty page with a non-zero totalCount means start ran past the end of the matches. An unresolved park code says nothing about conditions there, so check notice and missingCodes before treating a park as clear. Closures and road conditions change daily.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     parkCode: z
@@ -117,6 +123,7 @@ export const npsGetAlerts = tool('nps_get_alerts', {
       ),
   }),
   enrichment: {
+    missingCodes,
     totalCount: z
       .number()
       .describe('Total alerts matching the filter before the limit was applied.'),
@@ -141,10 +148,11 @@ export const npsGetAlerts = tool('nps_get_alerts', {
       .string()
       .optional()
       .describe(
-        'Guidance on the result set: whether an empty page means no active alerts match (totalCount 0) or start ran past the end of the matches, the start value for the next page when more alerts matched, and a best-effort disclosure when the category filter could not cover every alert.',
+        'Guidance on the result set: park codes that did not resolve or could not be verified, whether an empty page means no active alerts match (totalCount 0) or start ran past the end of the matches, the start value for the next page when more alerts matched, and a best-effort disclosure when the category filter could not cover every alert.',
       ),
   },
   enrichmentTrailer: {
+    missingCodes: missingCodesTrailer,
     notice: { render: (value) => `> ${escapeMarkdownInline(String(value))}` },
     truncated: { label: 'Truncated' },
     shown: { label: 'Shown' },
@@ -153,6 +161,7 @@ export const npsGetAlerts = tool('nps_get_alerts', {
     appliedFilters: { label: 'Filters' },
   },
   errors: [
+    noParksFound,
     {
       reason: 'invalid_park_code',
       code: JsonRpcErrorCode.ValidationError,
@@ -163,15 +172,14 @@ export const npsGetAlerts = tool('nps_get_alerts', {
     {
       reason: 'invalid_state_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: "A stateCode token isn't two letters.",
+      when: 'A stateCode token is not a recognized US state or territory code.',
       recovery: 'Provide two-letter state codes (e.g. "MT"), comma-separated.',
     },
   ],
 
   async handler(input, ctx) {
-    // Code-format validation runs HERE, not as a schema .regex(): a schema
-    // rejection reaches the client as -32602 invalid_arguments with only the
-    // pattern as its hint, so the declared reason and recovery never would (#3).
+    const query = input.query?.trim() || undefined;
+    const stateCode = parseStateCodeList(input.stateCode);
     const parkCode = parseParkCodeList(input.parkCode);
     if (parkCode === null) {
       throw ctx.fail(
@@ -179,10 +187,10 @@ export const npsGetAlerts = tool('nps_get_alerts', {
         `parkCode "${input.parkCode}" must contain four ASCII letters per code, comma-separated.`,
       );
     }
-    if (input.stateCode && !input.stateCode.split(',').every((t) => /^[A-Za-z]{2}$/.test(t))) {
+    if (stateCode === null) {
       throw ctx.fail(
         'invalid_state_code',
-        `stateCode "${input.stateCode}" must be two-letter code(s), comma-separated.`,
+        `stateCode "${input.stateCode}" must contain valid two-letter US state or territory codes, comma-separated.`,
       );
     }
 
@@ -192,9 +200,9 @@ export const npsGetAlerts = tool('nps_get_alerts', {
     // Unfiltered, `start`/`limit` pass straight through as the cheap page fetch.
     const result = await getNpsService().getAlerts(
       {
-        query: input.query,
+        query,
         parkCode,
-        stateCode: input.stateCode,
+        stateCode,
         limit: input.category ? CATEGORY_FILTER_FETCH_LIMIT : input.limit,
         start: input.category ? 0 : input.start,
       },
@@ -207,7 +215,8 @@ export const npsGetAlerts = tool('nps_get_alerts', {
     // and slice keep it, and format() renders it as-is.
     let alerts = result.data;
     let total = result.total;
-    const notices: string[] = [];
+    if (result.missingCodes) ctx.enrich({ missingCodes: result.missingCodes });
+    const notices: string[] = result.parkCodeNotice ? [result.parkCodeNotice] : [];
 
     if (input.category) {
       // The upstream total is pre-filter; a shortfall means the corpus outgrew
@@ -225,9 +234,9 @@ export const npsGetAlerts = tool('nps_get_alerts', {
 
     const filters = [
       parkCode ? `parkCode=${parkCode}` : null,
-      input.stateCode ? `stateCode=${input.stateCode}` : null,
+      stateCode ? `stateCode=${stateCode}` : null,
       input.category ? `category=${input.category}` : null,
-      input.query ? `query="${input.query}"` : null,
+      query ? `query="${query}"` : null,
     ].filter(Boolean);
 
     ctx.enrich({
@@ -244,13 +253,14 @@ export const npsGetAlerts = tool('nps_get_alerts', {
       // empty match under category or query: alerts outside that filter (a
       // closure when category is Information) may be active, so the all-clear
       // is reserved for a location with no alerts at all.
-      const allClear = result.total === 0 && !input.query;
+      const allClear =
+        result.total === 0 && !query && !result.parkCodeNotice && !(parkCode && stateCode);
       notices.push(
         total > 0
           ? `No alerts on this page: start=${input.start} is past the end of ${total} matching alert(s). Re-request with start=0 to see them — this is a paging artifact, not an all-clear.`
           : allClear
             ? `No active alerts for ${filters.length > 0 ? filters.join(', ') : 'this search'}. NPS currently reports nothing closed or hazardous. Closures and road conditions change daily — re-check before departure.`
-            : `No active alerts match ${filters.join(', ')}; alerts outside these filters may still be active. Drop category and query to see every alert.`,
+            : `No active alerts match ${filters.join(', ')}; alerts outside these filters may still be active. Check the location and remove extra filters to see all alerts for a park.`,
       );
     }
 

@@ -9,8 +9,39 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
-import { parseParkCodeList } from '@/mcp-server/tools/park-code.js';
+import {
+  missingCodes,
+  missingCodesTrailer,
+  noParksFound,
+  parseParkCodeList,
+  parseStateCodeList,
+} from '@/mcp-server/tools/park-code.js';
+import { DEFAULT_MAX_DATES } from '@/services/nps/events.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
+
+// NPS calendar vocabulary includes types with no currently scheduled events.
+const eventTypes = [
+  'Guided Tour',
+  'Boat Cruise',
+  'Campfire/Evening Program',
+  'Cultural/Craft Demonstration',
+  'Hike',
+  'Walk',
+  'Bus Tour',
+  'Children’s Program',
+  'Talk',
+  'Ride',
+  'Living History',
+  'Performance',
+  'Festival',
+  'Exhibition/Show',
+  'Volunteer Event',
+  'Management/Planning',
+  'Partner Program',
+  'Virtual/Digital',
+  'Other',
+];
+const byName = new Map(eventTypes.map((type) => [type.toLowerCase(), type]));
 
 export const npsFindEvents = tool('nps_find_events', {
   title: 'national-parks-mcp-server: find events',
@@ -18,17 +49,31 @@ export const npsFindEvents = tool('nps_find_events', {
     'Scheduled events at a park within a date range — ranger programs, festivals, tours, interpretive events — with dates and times, cancellations, location, category, fees, and registration details. Get park codes from nps_find_parks. Paginates by page number, not offset. Many parks list few or no events; an empty result is not an error.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
+    eventType: z
+      .string()
+      .optional()
+      .describe(
+        `Match any of these comma-separated NPS types, ignoring case and accepting either apostrophe: ${eventTypes.join(', ')}.`,
+      ),
+    maxDates: z
+      .number()
+      .int()
+      .positive()
+      .default(DEFAULT_MAX_DATES)
+      .describe(
+        `Maximum scheduled dates per event (positive integer, default ${DEFAULT_MAX_DATES}). Independent of pageSize.`,
+      ),
     parkCode: z
       .string()
       .optional()
       .describe(
-        'One park code or a comma-separated list (e.g. "MORA, yell"). Each code is four ASCII letters in any case. Surrounding whitespace is ignored. Get codes from nps_find_parks. Provide parkCode or stateCode.',
+        'One park code or a comma-separated list (e.g. "MORA, yell"). Each code is four ASCII letters in any case. Surrounding whitespace is ignored. Get codes from nps_find_parks.',
       ),
     stateCode: z
       .string()
       .optional()
       .describe(
-        'Two-letter state code, or comma-separated list (e.g. "WY", "WY,MT,ID"). Returns events across NPS sites in those states.',
+        'Two-letter state code, or comma-separated list (e.g. "WY", "WY,MT,ID"). With parkCode, NPS matches either a listed state or a listed park. Omit stateCode to restrict results to specific parks.',
       ),
     dateStart: z
       .string()
@@ -93,7 +138,22 @@ export const npsFindEvents = tool('nps_find_events', {
             occurrenceDates: z
               .array(z.string())
               .describe(
-                'Scheduled dates (YYYY-MM-DD) within the requested dateStart/dateEnd window, excluding published cancellations. With no window, includes all remaining scheduled dates. Empty when the window matches no occurrence. For a recurring series, dateStart/dateEnd hold the series anchor instead.',
+                'Earliest listed dates (YYYY-MM-DD) within the inclusive window, excluding cancellations, up to maxDates. NPS may omit historical dates. An empty list cannot establish whether a past event ran.',
+              ),
+            occurrenceCount: z
+              .number()
+              .describe('Total listed dates in the window after cancellations, before maxDates.'),
+            nextOccurrenceDate: z
+              .string()
+              .optional()
+              .describe(
+                'First omitted date (YYYY-MM-DD) when maxDates shortened the list. Resume with this dateStart and recheck the event ID.',
+              ),
+            seriesEndDate: z
+              .string()
+              .nullable()
+              .describe(
+                'Series end (YYYY-MM-DD) if published for a recurring event, otherwise null. Does not confirm an occurrence.',
               ),
             cancelledDates: z
               .array(z.string())
@@ -109,14 +169,26 @@ export const npsFindEvents = tool('nps_find_events', {
               .array(
                 z
                   .object({
-                    timeStart: z.string().describe('Start time (e.g. "02:00 PM").'),
-                    timeEnd: z.string().describe('End time (e.g. "02:30 PM").'),
+                    timeStart: z.string().describe('Start time, Sunrise, or empty if unknown.'),
+                    timeEnd: z.string().describe('End time, Sunset, or empty if unknown.'),
                   })
                   .describe('A single scheduled time slot.'),
               )
               .describe(
                 'Scheduled time slots for the event. May be empty (all-day or unspecified).',
               ),
+            timeInfo: z.string().nullable().describe('Timing instructions, or null.'),
+            types: z
+              .array(z.string())
+              .describe('All event types published by NPS, independent of category.'),
+            contact: z
+              .object({
+                name: z.string().nullable().describe('Contact name or null.'),
+                phone: z.string().nullable().describe('Contact phone or null.'),
+                email: z.string().nullable().describe('Contact email address or null.'),
+              })
+              .nullable()
+              .describe('Event contact, or null when no details are available.'),
             category: z
               .string()
               .nullable()
@@ -149,6 +221,7 @@ export const npsFindEvents = tool('nps_find_events', {
       .describe('Events matching the park/state and date window.'),
   }),
   enrichment: {
+    missingCodes,
     totalCount: z.number().describe('Total events matching the filter before the page limit.'),
     truncated: z
       .boolean()
@@ -164,15 +237,16 @@ export const npsFindEvents = tool('nps_find_events', {
       .number()
       .optional()
       .describe('Page size applied (populated when results were truncated).'),
-    appliedFilters: z.string().describe('Echo of parkCode/stateCode/date window/query as applied.'),
+    appliedFilters: z.string().describe('Applied locations, date window, event types and query.'),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance on the result set: how to widen a search that matched nothing, the pageNumber for the next page when more events matched, the way back when pageNumber ran past the end, and a warning when NPS reports errors for the request.',
+        'Guidance on the result set: park codes that did not resolve or could not be verified, how to widen a search that matched nothing, the pageNumber for the next page when more events matched, the way back when pageNumber ran past the end, and a warning when NPS reports errors for the request.',
       ),
   },
   enrichmentTrailer: {
+    missingCodes: missingCodesTrailer,
     notice: { render: (value) => `> ${escapeMarkdownInline(String(value))}` },
     truncated: { label: 'Truncated' },
     shown: { label: 'Shown' },
@@ -180,6 +254,13 @@ export const npsFindEvents = tool('nps_find_events', {
     appliedFilters: { label: 'Filters' },
   },
   errors: [
+    noParksFound,
+    {
+      reason: 'invalid_event_type',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'An eventType list member is empty or unknown.',
+      recovery: `Provide one or more comma-separated NPS event types: ${eventTypes.join(', ')}.`,
+    },
     {
       reason: 'invalid_date',
       code: JsonRpcErrorCode.ValidationError,
@@ -197,16 +278,21 @@ export const npsFindEvents = tool('nps_find_events', {
     {
       reason: 'invalid_state_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: "A stateCode token isn't two letters.",
+      when: 'A stateCode token is not a recognized US state or territory code.',
       recovery: 'Provide two-letter state codes (e.g. "WY"), comma-separated.',
     },
   ],
 
   async handler(input, ctx) {
-    // Code and date validation runs HERE, not as a schema .regex()/.refine(): a
-    // schema rejection reaches the client as -32602 invalid_arguments with only
-    // the pattern as its hint, so the declared reasons and recoveries never
-    // would (#3, #8, #12).
+    const types = input.eventType?.trim()
+      ? input.eventType
+          .split(',')
+          .map((token) => byName.get(token.trim().toLowerCase().replaceAll("'", '’')))
+      : undefined;
+    if (types?.includes(undefined)) throw ctx.fail('invalid_event_type');
+    const eventType = types?.join(',');
+    const query = input.query?.trim() || undefined;
+    const stateCode = parseStateCodeList(input.stateCode);
     const parkCode = parseParkCodeList(input.parkCode);
     if (parkCode === null) {
       throw ctx.fail(
@@ -214,18 +300,20 @@ export const npsFindEvents = tool('nps_find_events', {
         `parkCode "${input.parkCode}" must contain four ASCII letters per code, comma-separated.`,
       );
     }
-    if (input.stateCode && !input.stateCode.split(',').every((t) => /^[A-Za-z]{2}$/.test(t))) {
+    if (stateCode === null) {
       throw ctx.fail(
         'invalid_state_code',
-        `stateCode "${input.stateCode}" must be two-letter code(s), comma-separated.`,
+        `stateCode "${input.stateCode}" must contain valid two-letter US state or territory codes, comma-separated.`,
       );
     }
+    const dateStart = input.dateStart?.trim() || undefined;
+    const dateEnd = input.dateEnd?.trim() || undefined;
     // Shape first, then the calendar: "2026-02-31" is YYYY-MM-DD but not a real
     // date, and would otherwise reach NPS as a 400 (#8). An empty string from a
     // form client reads as omitted.
     for (const [field, value] of [
-      ['dateStart', input.dateStart],
-      ['dateEnd', input.dateEnd],
+      ['dateStart', dateStart],
+      ['dateEnd', dateEnd],
     ] as const) {
       if (!value) continue;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -236,35 +324,36 @@ export const npsFindEvents = tool('nps_find_events', {
       }
     }
     // Cross-field date validation.
-    if (input.dateStart && input.dateEnd && input.dateEnd < input.dateStart) {
-      throw ctx.fail(
-        'invalid_date',
-        `dateEnd ${input.dateEnd} is before dateStart ${input.dateStart}.`,
-      );
+    if (dateStart && dateEnd && dateEnd < dateStart) {
+      throw ctx.fail('invalid_date', `dateEnd ${dateEnd} is before dateStart ${dateStart}.`);
     }
 
     const result = await getNpsService().findEvents(
       {
-        query: input.query,
+        query,
         parkCode,
-        stateCode: input.stateCode,
-        dateStart: input.dateStart,
-        dateEnd: input.dateEnd,
+        stateCode,
+        dateStart,
+        dateEnd,
+        eventType,
+        maxDates: input.maxDates,
         pageSize: input.pageSize,
         pageNumber: input.pageNumber,
       },
       ctx,
     );
 
-    const window =
-      input.dateStart || input.dateEnd
-        ? `${input.dateStart || 'today'} to ${input.dateEnd || 'open'}`
-        : 'upcoming';
+    const window = dateStart
+      ? `dates=${dateStart} to ${dateEnd || 'open'}`
+      : dateEnd
+        ? `dateEnd=${dateEnd}`
+        : 'dates=upcoming';
     const filters = [
       parkCode ? `parkCode=${parkCode}` : null,
-      input.stateCode ? `stateCode=${input.stateCode}` : null,
-      `dates=${window}`,
-      input.query ? `query="${input.query}"` : null,
+      stateCode ? `stateCode=${stateCode}` : null,
+      window,
+      eventType ? `eventType=${eventType}` : null,
+      query ? `query="${query}"` : null,
     ].filter(Boolean);
 
     ctx.enrich({ appliedFilters: filters.join(', ') });
@@ -278,7 +367,27 @@ export const npsFindEvents = tool('nps_find_events', {
 
     // The events envelope can report errors[] even on a 200 — warn, don't throw.
     const warning = result.errors.length > 0 ? ` NPS reported: ${result.errors.join('; ')}.` : '';
-    const notices: string[] = [];
+    if (result.missingCodes) ctx.enrich({ missingCodes: result.missingCodes });
+    const notices: string[] = result.parkCodeNotice ? [result.parkCodeNotice] : [];
+    if (parkCode && stateCode)
+      notices.push(
+        'NPS matches either a listed park or a listed state. Omit stateCode to restrict events to the requested parks.',
+      );
+    const today = new Date().toISOString().slice(0, 10);
+    if ((dateStart && dateStart < today) || (dateEnd && dateEnd < today)) {
+      notices.push(
+        'NPS may omit historical dates. An empty schedule cannot establish whether an event ran.',
+      );
+      if (!dateStart)
+        notices.push(
+          'With a past dateEnd alone, matches can fall outside the requested period. Supply both bounds, dateStart and dateEnd.',
+        );
+    }
+    if (result.data.some((event) => event.nextOccurrenceDate)) {
+      notices.push(
+        `Only the first ${input.maxDates} dates are shown for longer schedules. Set dateStart to the event’s nextOccurrenceDate and recheck the event ID because pages may shift, or raise maxDates to occurrenceCount.`,
+      );
+    }
     if (result.data.length === 0) {
       // An empty page past the end is NOT an absence of events.
       notices.push(
@@ -327,17 +436,33 @@ export const npsFindEvents = tool('nps_find_events', {
         `**ID:** ${escapeMarkdownInline(e.id)} | **${e.isRecurring ? 'Series anchor' : 'Record dates'}:** ${escapeMarkdownInline(recordDates)}`,
       );
       if (e.isRecurring) lines.push('**Recurring event**');
+      if (e.seriesEndDate)
+        lines.push(
+          `**Series end (not a confirmed occurrence):** ${escapeMarkdownInline(e.seriesEndDate)}`,
+        );
+      lines.push(`**Listed occurrence count:** ${e.occurrenceCount}`);
+      if (e.nextOccurrenceDate)
+        lines.push(
+          `**First omitted date (nextOccurrenceDate):** ${escapeMarkdownInline(e.nextOccurrenceDate)}`,
+        );
       lines.push(
         `**Scheduled dates:** ${e.occurrenceDates.length > 0 ? escapeMarkdownInline(e.occurrenceDates.join(', ')) : 'None listed'}`,
       );
       if (e.times.length > 0) {
-        const slots = e.times.map((t) => `${t.timeStart}–${t.timeEnd}`).join(', ');
+        const slots = e.times
+          .map((t) => `${t.timeStart || 'Unknown'}–${t.timeEnd || 'Unknown'}`)
+          .join(', ');
         lines.push(`**Listed times:** ${escapeMarkdownInline(slots)}`);
       }
       if (e.cancelledDates.length > 0)
         lines.push(`**Cancelled dates:** ${escapeMarkdownInline(e.cancelledDates.join(', '))}`);
       if (e.location) lines.push(`**Where:** ${escapeMarkdownInline(e.location)}`);
       if (e.category) lines.push(`**Category:** ${escapeMarkdownInline(e.category)}`);
+      if (e.types.length) lines.push(`**Types:** ${escapeMarkdownInline(e.types.join(', '))}`);
+      if (e.timeInfo) lines.push(`**Timing:** ${escapeMarkdownInline(e.timeInfo)}`);
+      if (e.contact?.name) lines.push(`**Contact:** ${escapeMarkdownInline(e.contact.name)}`);
+      if (e.contact?.phone) lines.push(`**Phone:** ${escapeMarkdownInline(e.contact.phone)}`);
+      if (e.contact?.email) lines.push(`**Email:** ${escapeMarkdownInline(e.contact.email)}`);
       if (e.parkCode) lines.push(`**Park:** ${escapeMarkdownInline(e.parkCode)}`);
       if (e.description) lines.push(escapeMarkdownInline(e.description));
       const feeLabel = e.isFree ? 'Free' : 'Not free';

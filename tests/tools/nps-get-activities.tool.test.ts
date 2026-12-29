@@ -10,7 +10,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import MarkdownIt from 'markdown-it';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { npsGetActivities } from '@/mcp-server/tools/definitions/nps-get-activities.tool.js';
-import type { NpsThingToDo } from '@/services/nps/types.js';
+import type { NpsThingToDo } from '@/services/nps/activities.js';
 
 vi.mock('@/services/nps/nps-service.js', () => ({
   getNpsService: vi.fn(),
@@ -37,6 +37,10 @@ function makeActivity(overrides?: Partial<NpsThingToDo>): NpsThingToDo {
     latitude: 44.35,
     longitude: -68.22,
     duration: '1-3 Hours',
+    durationDescription: null,
+    seasonDescription: null,
+    timeOfDay: [],
+    feesApply: true,
     reservationRequired: true,
     reservationDescription: null,
     feeDescription: 'Vehicle reservation required.',
@@ -164,9 +168,9 @@ describe('nps_get_activities', () => {
 
   describe('code validation on the client surfaces', () => {
     it.each([
-      ['a blank code', { parkCode: '   ' }],
-      ['a comma list', { parkCode: 'acad,yose' }],
-    ])('rejects %s as invalid_park_code with a single-code recovery', async (_, args) => {
+      ['a blank token', { parkCode: 'acad,   ' }],
+      ['a malformed list', { parkCode: 'acad,yos' }],
+    ])('rejects %s as invalid_park_code with a list recovery', async (_, args) => {
       const result = await runToolContract(npsGetActivities, args);
 
       expect(result.isError).toBe(true);
@@ -176,33 +180,38 @@ describe('nps_get_activities', () => {
       expect(error.message).toContain(args.parkCode);
       const text = contentText(result);
       expect(text).toMatch(/^Recovery: .*nps_find_parks/m);
-      expect(text).not.toMatch(/comma-separated/);
+      expect(text).toMatch(/comma-separated/);
       expect(getThingsToDo).not.toHaveBeenCalled();
     });
 
-    it('rejects a three-letter stateCode as invalid_state_code with a single-code recovery', async () => {
-      const result = await runToolContract(npsGetActivities, { stateCode: 'Cal' });
+    it.each(['Cal', 'ME,Cal', 'ME,,CA'])(
+      'rejects stateCode %s with a list recovery',
+      async (stateCode) => {
+        const result = await runToolContract(npsGetActivities, { stateCode });
 
-      expect(result.isError).toBe(true);
-      const error = (result.structuredContent as { error: ContractError }).error;
-      expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
-      expect(error.data?.reason).toBe('invalid_state_code');
-      expect(error.message).toContain('"Cal"');
-      const text = contentText(result);
-      expect(text).toMatch(/^Recovery: .*two-letter/m);
-      expect(text).not.toMatch(/comma-separated/);
-      expect(getThingsToDo).not.toHaveBeenCalled();
-    });
+        expect(result.isError).toBe(true);
+        const error = (result.structuredContent as { error: ContractError }).error;
+        expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+        expect(error.data?.reason).toBe('invalid_state_code');
+        expect(error.message).toContain(stateCode);
+        const text = contentText(result);
+        expect(text).toMatch(/^Recovery: .*two-letter/m);
+        expect(text).toMatch(/comma-separated/);
+        expect(getThingsToDo).not.toHaveBeenCalled();
+      },
+    );
 
     it.each([
       ['parkCode', { parkCode: '' }],
       ['stateCode', { stateCode: '' }],
+      ['parkCode', { parkCode: '   ' }],
     ])('treats an empty-string %s as omitted (missing_filter)', async (_, args) => {
       const result = await runToolContract(npsGetActivities, args);
 
       expect(result.isError).toBe(true);
       const error = (result.structuredContent as { error: ContractError }).error;
       expect(error.data?.reason).toBe('missing_filter');
+      expect(contentText(result)).toMatch(/Recovery: .*id/);
       expect(getThingsToDo).not.toHaveBeenCalled();
     });
 
@@ -212,7 +221,7 @@ describe('nps_get_activities', () => {
 
       expect(result.isError).toBeFalsy();
       expect(getThingsToDo).toHaveBeenCalledWith(
-        expect.objectContaining({ parkCode: '', stateCode: 'ME' }),
+        expect.objectContaining({ parkCode: undefined, stateCode: 'ME' }),
         expect.anything(),
       );
       expect((result.structuredContent as { appliedFilters: string }).appliedFilters).toBe(
@@ -231,9 +240,44 @@ describe('nps_get_activities', () => {
     it('advertises the code formats in prose, not as schema patterns', () => {
       const schema = JSON.stringify(npsGetActivities.input.toJSONSchema());
       expect(schema).not.toContain('"pattern"');
-      expect(schema).toContain('single park code of four ASCII letters in any case');
-      expect(schema).toContain('single two-letter state code');
+      expect(schema).toContain('Comma-separated park codes of four ASCII letters');
+      expect(schema).toContain('Comma-separated two-letter');
     });
+  });
+
+  it.each(
+    [
+      [],
+      [''],
+      ['bad'],
+      ['8DE6213A-125F-447B-876F-DC9935B62977', 'bad'],
+      Array(11).fill('8DE6213A-125F-447B-876F-DC9935B62977'),
+    ].map((id) => ({ id })),
+  )('rejects invalid IDs before fetching', async (args) => {
+    const result = await runToolContract(npsGetActivities, args);
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_activity_id' } },
+    });
+    expect(contentText(result)).toMatch(/Recovery: .*UUID/);
+    expect(getThingsToDo).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { parkCode: 'acad' },
+    { stateCode: 'ME' },
+    { query: 'test' },
+    { limit: 15 },
+    { start: 0 },
+  ])('refuses mixed detail and discovery %j', async (args) => {
+    const result = await runToolContract(npsGetActivities, {
+      id: ['8DE6213A-125F-447B-876F-DC9935B62977'],
+      ...args,
+    });
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'mixed_activity_filters' } },
+    });
+    expect(contentText(result)).toMatch(/Recovery: .*id/);
+    expect(getThingsToDo).not.toHaveBeenCalled();
   });
 
   /* ----------------------------------------------------------------------- *

@@ -1,5 +1,5 @@
 /**
- * @fileoverview Contract-boundary tests for all six tools, driven through
+ * @fileoverview Contract-boundary tests for all eight tools, driven through
  * runToolContract — the same parseToolArguments + error-result builder the
  * production handler factory uses. Covers the argument-rejection envelope, the
  * declared-contract errors, the upstream-failure envelope (no url, no API key),
@@ -13,9 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { npsFindCampgrounds } from '@/mcp-server/tools/definitions/nps-find-campgrounds.tool.js';
 import { npsFindEvents } from '@/mcp-server/tools/definitions/nps-find-events.tool.js';
 import { npsFindParks } from '@/mcp-server/tools/definitions/nps-find-parks.tool.js';
+import { npsFindVisitorCenters } from '@/mcp-server/tools/definitions/nps-find-visitor-centers.tool.js';
 import { npsGetActivities } from '@/mcp-server/tools/definitions/nps-get-activities.tool.js';
 import { npsGetAlerts } from '@/mcp-server/tools/definitions/nps-get-alerts.tool.js';
 import { npsGetPark } from '@/mcp-server/tools/definitions/nps-get-park.tool.js';
+import { npsGetVisitation } from '@/mcp-server/tools/definitions/nps-get-visitation.tool.js';
 import { initNpsService } from '@/services/nps/nps-service.js';
 
 const TOOLS = [
@@ -25,6 +27,8 @@ const TOOLS = [
   npsFindCampgrounds,
   npsGetActivities,
   npsFindEvents,
+  npsFindVisitorCenters,
+  npsGetVisitation,
 ] as const;
 type Tool = (typeof TOOLS)[number];
 
@@ -127,6 +131,20 @@ describe('argument rejection', () => {
       recoveryLine: false,
     },
     {
+      name: 'nps_find_visitor_centers negative start',
+      tool: npsFindVisitorCenters,
+      args: { start: -1 },
+      field: 'start',
+      recoveryLine: false,
+    },
+    {
+      name: 'nps_get_visitation absent codes',
+      tool: npsGetVisitation,
+      args: {},
+      field: 'parkCode',
+      recoveryLine: true,
+    },
+    {
       name: 'nps_find_events pageNumber below range',
       tool: npsFindEvents,
       args: { parkCode: 'yell', pageNumber: 0 },
@@ -172,6 +190,54 @@ describe('argument rejection', () => {
 describe('declared-contract errors', () => {
   const cases: { name: string; tool: Tool; args: Record<string, unknown>; reason: string }[] = [
     {
+      name: 'nps_get_visitation malformed code',
+      tool: npsGetVisitation,
+      args: { parkCode: ['KATM'] },
+      reason: 'invalid_park_code',
+    },
+    {
+      name: 'nps_get_visitation reversed years',
+      tool: npsGetVisitation,
+      args: { parkCode: ['zion'], startYear: 2025, endYear: 2024 },
+      reason: 'invalid_year_range',
+    },
+    {
+      name: 'nps_find_visitor_centers invalid state',
+      tool: npsFindVisitorCenters,
+      args: { stateCode: 'UH' },
+      reason: 'invalid_state_code',
+    },
+    {
+      name: 'nps_find_visitor_centers invalid park',
+      tool: npsFindVisitorCenters,
+      args: { parkCode: 'zz' },
+      reason: 'invalid_park_code',
+    },
+    {
+      name: 'nps_get_activities malformed ID',
+      tool: npsGetActivities,
+      args: { id: ['bad'] },
+      reason: 'invalid_activity_id',
+    },
+    {
+      name: 'nps_get_activities ID with paging',
+      tool: npsGetActivities,
+      args: { id: ['8DE6213A-125F-447B-876F-DC9935B62977'], start: 0 },
+      reason: 'mixed_activity_filters',
+    },
+    {
+      name: 'nps_find_events unrecognized type',
+      tool: npsFindEvents,
+      args: { eventType: 'Walk,bad' },
+      reason: 'invalid_event_type',
+    },
+    {
+      name: 'nps_find_parks incomplete coordinates',
+      tool: npsFindParks,
+      args: { latitude: 0 },
+      reason: 'invalid_location',
+    },
+    {
       name: 'nps_find_parks stateCode "Cal"',
       tool: npsFindParks,
       args: { stateCode: 'Cal' },
@@ -196,9 +262,9 @@ describe('declared-contract errors', () => {
       reason: 'invalid_state_code',
     },
     {
-      name: 'nps_find_campgrounds whitespace-only parkCode',
+      name: 'nps_find_campgrounds blank list member',
       tool: npsFindCampgrounds,
-      args: { parkCode: '   ' },
+      args: { parkCode: 'zion,  ' },
       reason: 'invalid_park_code',
     },
     {
@@ -214,15 +280,15 @@ describe('declared-contract errors', () => {
       reason: 'missing_filter',
     },
     {
-      name: 'nps_get_activities park code list',
+      name: 'nps_get_activities malformed park list',
       tool: npsGetActivities,
-      args: { parkCode: 'acad,yose' },
+      args: { parkCode: 'acad,yo' },
       reason: 'invalid_park_code',
     },
     {
-      name: 'nps_get_activities state code list',
+      name: 'nps_get_activities malformed state list',
       tool: npsGetActivities,
-      args: { stateCode: 'ME,NH' },
+      args: { stateCode: 'ME,UH' },
       reason: 'invalid_state_code',
     },
     {
@@ -248,8 +314,8 @@ describe('declared-contract errors', () => {
   it('covers every handler-validated reason each tool declares', () => {
     const declared = TOOLS.flatMap((t) =>
       (t.errors ?? [])
-        // no_parks_found needs an upstream answer; it is not an input check.
-        .filter((e) => e.reason !== 'no_parks_found')
+        // These reasons require a completed lookup.
+        .filter((e) => !['no_parks_found', 'no_activities_found'].includes(e.reason))
         .map((e) => `${t.name}:${e.reason}`),
     );
     expect(new Set(cases.map((c) => `${c.tool.name}:${c.reason}`))).toEqual(new Set(declared));
@@ -364,6 +430,248 @@ describe('enrichment trailer', () => {
     },
   );
 
+  const byLocation = [
+    npsGetAlerts,
+    npsFindCampgrounds,
+    npsGetActivities,
+    npsFindEvents,
+    npsFindVisitorCenters,
+  ] as const;
+  it.each(byLocation)(
+    '$name distinguishes an unknown code from a site with no rows',
+    async (tool) => {
+      http.route({
+        match: /\/parks\?/,
+        respond: (req) =>
+          Response.json(
+            new URL(req.url).searchParams.get('parkCode') === 'seki'
+              ? { total: '1', data: [{ parkCode: 'seki' }] }
+              : { total: '0', data: [] },
+          ),
+      });
+      http.route({
+        match: /\/(alerts|events|campgrounds|thingstodo|visitorcenters)\?/,
+        respond: () => Response.json({ total: '0', data: [] }),
+      });
+      const known = await run(tool, { parkCode: 'seki' });
+      expect(known.structuredContent).toMatchObject({ totalCount: 0 });
+      expect(known.structuredContent).not.toHaveProperty('missingCodes');
+      const unknown = await run(tool, { parkCode: 'sequ' });
+      expect(errorOf(unknown).data?.reason).toBe('no_parks_found');
+      expect(allText(unknown)).toContain('nps_find_parks');
+      expect(allText(unknown)).not.toContain('nothing closed');
+    },
+  );
+
+  it.each([
+    { total: '0' },
+    {},
+    { data: [] },
+    { total: '0?', data: [] },
+    { total: '0', data: [{ parkCode: 'yose' }] },
+  ])('refuses an incomplete alert response (%j)', async (body) => {
+    http.route({ match: /\/alerts\?/, respond: Response.json(body) });
+    const result = await run(npsGetAlerts, {});
+    expect(result.isError).toBe(true);
+    expect(allText(result)).not.toContain('nothing closed');
+  });
+
+  it.each([
+    { tool: npsGetAlerts, code: 'opot', evidence: { parkCode: 'opot' } },
+    {
+      tool: npsGetActivities,
+      code: 'foca',
+      evidence: { relatedParks: [{ parkCode: 'timu' }, { parkCode: 'foca' }] },
+    },
+  ])(
+    '$tool.name can confirm a code outside the directory without leaking an unrelated row',
+    async ({ tool, code, evidence }) => {
+      http.route({ match: /\/parks\?/, respond: Response.json({ total: '0', data: [] }) });
+      http.route({
+        match: /\/(alerts|thingstodo)\?/,
+        respond: (req) => {
+          const params = new URL(req.url).searchParams;
+          if (params.has('q')) return Response.json({ total: '0', data: [] });
+          if (params.has('start'))
+            return Response.json({
+              total: '2',
+              data: [{ parkCode: 'acad', relatedParks: [{ parkCode: 'acad' }] }],
+            });
+          return Response.json({ total: '4', data: [{ ...evidence, title: 'Off-page result' }] });
+        },
+      });
+      for (const args of [
+        { parkCode: code, query: 'unmatched' },
+        { parkCode: `acad,${code}`, limit: 1 },
+      ]) {
+        const result = await run(tool, args);
+        expect(result.structuredContent).toMatchObject({ totalCount: 'query' in args ? 0 : 2 });
+        expect(result.structuredContent).not.toHaveProperty('missingCodes');
+        expect(allText(result)).not.toMatch(/Off-page result|nothing closed|Could not verify/);
+      }
+    },
+  );
+
+  it('keeps partial-page alerts when evidence for a directory miss is unavailable', async () => {
+    http.route({ match: /\/parks\?/, respond: Response.json({ total: '0', data: [] }) });
+    http.route({
+      match: /\/alerts\?/,
+      respond: (req) =>
+        req.url.includes('start=0')
+          ? Response.json({ total: '2', data: [{ parkCode: 'acad' }] })
+          : new Response('', { status: 404 }),
+    });
+    const result = await run(npsGetAlerts, { parkCode: 'acad,opot', limit: 1 });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 2,
+      alerts: [{ parkCode: 'acad' }],
+      notice: expect.stringContaining('Could not verify'),
+    });
+    expect(result.structuredContent).not.toHaveProperty('missingCodes');
+    expect(allText(result)).toContain('start=1');
+  });
+
+  it.each(byLocation)(
+    '$name checks only absent codes and keeps next-page guidance',
+    async (tool) => {
+      const row = {
+        parkCode: 'opot',
+        sitecode: 'OPOT',
+        relatedParks: [{ parkCode: 'opot' }],
+        id: 'a',
+      };
+      http.route({
+        match: /\/parks\?/,
+        respond: Response.json({ total: '1', data: [{ parkCode: 'zion' }] }),
+      });
+      http.route({
+        match: /\/(alerts|events|campgrounds|thingstodo|visitorcenters)\?/,
+        respond: (req) =>
+          Response.json(
+            new URL(req.url).searchParams.get('parkCode') === 'yosm'
+              ? { total: '0', data: [] }
+              : { total: '3', data: [row] },
+          ),
+      });
+      const result = await run(tool, {
+        parkCode: ' OpOt , YOSM ,zion,yosm',
+        ...(tool === npsFindEvents ? { pageSize: 1 } : { limit: 1 }),
+      });
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 3,
+        missingCodes: ['yosm'],
+        truncated: true,
+      });
+      expect(allText(result)).toContain('**Unresolved codes:** yosm');
+      expect(allText(result)).toContain(tool === npsFindEvents ? 'pageNumber=2' : 'start=1');
+      const probesFeed = tool === npsGetAlerts || tool === npsGetActivities;
+      expect(http.calls).toHaveLength(probesFeed ? 3 : 2);
+      if (probesFeed) expect(http.calls[2]!.request.url).toContain('parkCode=yosm&limit=1');
+      expect(http.calls[1]!.request.url).toContain('parkCode=yosm,zion');
+    },
+  );
+
+  it.each([npsFindParks, ...byLocation])(
+    '$name canonicalizes optional filters without discarding malformed tokens',
+    async (tool) => {
+      http.route({ match: /api\/v1\//, respond: () => Response.json({ total: '0', data: [] }) });
+      for (const stateCode of ['UH', 'CA, ,AZ', 'KS', ' CA,xx']) {
+        expect(errorOf(await run(tool, { stateCode })).data?.reason).toBe('invalid_state_code');
+      }
+      expect(http.calls).toHaveLength(0);
+      const result = await run(tool, {
+        stateCode: ' ut, AZ ',
+        query: '   ',
+        ...(tool === npsFindParks ? {} : { parkCode: '  ' }),
+      });
+      expect(result.structuredContent).toMatchObject({
+        appliedFilters: expect.stringContaining('stateCode=UT,AZ'),
+      });
+      expect(http.calls[0]!.request.url).toContain('stateCode=UT,AZ');
+      expect(http.calls[0]!.request.url).not.toMatch(/[?&](q|parkCode)=/);
+    },
+  );
+
+  it('distinguishes conflicting geography, unknown codes and an unavailable directory from all-clear', async () => {
+    http.route({ match: /\/alerts\?/, respond: () => Response.json({ total: '0', data: [] }) });
+    http.route({
+      match: /\/parks\?/,
+      respond: (req) =>
+        new URL(req.url).searchParams.get('parkCode') === 'abcd'
+          ? new Response('offline', { status: 404 })
+          : Response.json({ total: '1', data: [{ parkCode: 'yell' }] }),
+    });
+    for (const args of [
+      { parkCode: 'yell', stateCode: 'UT' },
+      { parkCode: 'yell,yosm' },
+      { parkCode: 'abcd' },
+    ]) {
+      const result = await run(npsGetAlerts, args);
+      expect(allText(result)).not.toContain('nothing closed or hazardous');
+      expect(allText(result)).toMatch(/filter|verif|resolve/i);
+    }
+  });
+
+  it('omits blank event bounds while validating real dates after trimming', async () => {
+    http.route({ match: /\/events\?/, respond: Response.json({ total: '0', data: [] }) });
+    const result = await run(npsFindEvents, {
+      dateStart: ' 2028-02-29 ',
+      dateEnd: '   ',
+      query: ' !!! ',
+    });
+    expect(result.structuredContent).toMatchObject({
+      appliedFilters: expect.stringContaining('2028-02-29'),
+    });
+    const q = new URL(http.calls[0]!.request.url).searchParams;
+    expect(q.get('dateStart')).toBe('2028-02-29');
+    expect(q.has('dateEnd')).toBe(false);
+    expect(q.get('q')).toBe('!!!');
+    expect(errorOf(await run(npsFindEvents, { dateEnd: ' 2027-02-29 ' })).data?.reason).toBe(
+      'invalid_date',
+    );
+  });
+
+  it.each([npsFindParks, npsFindCampgrounds, npsGetActivities, npsFindVisitorCenters])(
+    '$name requests NPS relevance only for searches',
+    async (tool) => {
+      http.route({ match: /api\/v1\//, respond: () => Response.json({ total: '0', data: [] }) });
+      for (const query of [' Many Glacier ', ' ']) await run(tool, { stateCode: 'MT', query });
+      const queries = http.calls.map(({ request }) => new URL(request.url).searchParams);
+      expect(queries.map((q) => q.get('sort'))).toEqual(['-relevanceScore', null]);
+      expect(queries.map((q) => q.get('q'))).toEqual(['Many Glacier', null]);
+    },
+  );
+
+  it('does not treat a state match on events as proof that a requested park exists', async () => {
+    http.route({
+      match: /\/events\?/,
+      respond: Response.json({ total: '1', data: [{ sitecode: 'acad', title: 'Walk' }] }),
+    });
+    http.route({ match: /\/parks\?/, respond: Response.json({ total: '0', data: [] }) });
+    const result = await run(npsFindEvents, { parkCode: 'yosm', stateCode: 'ME' });
+    expect(result.structuredContent).toMatchObject({
+      missingCodes: ['yosm'],
+      events: [{ parkCode: 'acad' }],
+    });
+    expect(allText(result)).toContain('**Unresolved codes:** yosm');
+  });
+
+  it.each([
+    { total: '', data: [] },
+    { total: '1', data: [] },
+    { total: '1', data: [{ parkCode: 42 }] },
+    { total: '1', data: [{ parkCode: 'yell' }] },
+  ])('keeps an incomplete or malformed park lookup inconclusive (%j)', async (directory) => {
+    http.route({ match: /\/alerts\?/, respond: Response.json({ total: '0', data: [] }) });
+    http.route({ match: /\/parks\?/, respond: Response.json(directory) });
+    const result = await run(npsGetAlerts, { parkCode: 'yose' });
+    expect(result.structuredContent).toMatchObject({
+      alerts: [],
+      notice: expect.stringContaining('Could not verify'),
+    });
+    expect(allText(result)).not.toContain('nothing closed');
+  });
+
   it('attributes a shared activity to the canonical requested park', async () => {
     const relatedParks = [{ parkCode: 'yell' }, { parkCode: 'mora' }];
     http.route({
@@ -381,6 +689,12 @@ describe('enrichment trailer', () => {
   });
 
   it('keeps request order and reports only unresolved codes in lowercase', async () => {
+    http.route({
+      match: /\/feespasses\?/,
+      respond: Response.json({
+        data: [{ parkCode: 'mora', fees: [], relatedMultiSitePasses: [] }],
+      }),
+    });
     const park = { parkCode: 'mora', fullName: 'Mount Rainier National Park' };
     http.route({ match: /\/parks\?/, respond: Response.json({ total: '1', data: [park] }) });
     const result = await run(npsGetPark, { parkCode: [' MoRa ', 'ZZZZ'] });

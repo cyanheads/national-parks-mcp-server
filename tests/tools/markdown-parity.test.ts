@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { npsFindCampgrounds } from '@/mcp-server/tools/definitions/nps-find-campgrounds.tool.js';
 import { npsFindEvents } from '@/mcp-server/tools/definitions/nps-find-events.tool.js';
 import { npsFindParks } from '@/mcp-server/tools/definitions/nps-find-parks.tool.js';
+import { npsFindVisitorCenters } from '@/mcp-server/tools/definitions/nps-find-visitor-centers.tool.js';
 import { npsGetActivities } from '@/mcp-server/tools/definitions/nps-get-activities.tool.js';
 import { npsGetAlerts } from '@/mcp-server/tools/definitions/nps-get-alerts.tool.js';
 import { npsGetPark } from '@/mcp-server/tools/definitions/nps-get-park.tool.js';
@@ -49,6 +50,80 @@ afterEach(() => {
 });
 
 describe('CommonMark data parity', () => {
+  it('retains embedded booking addresses and list boundaries on both surfaces', async () => {
+    const description =
+      '<p>*Tours*</p><ul><li><a href="/reserve?a=1&amp;b=2">[Book]</a></li><li>Bring ID</li></ul><img src="/map.jpg" alt="Map">';
+    const expected =
+      '*Tours*\n- [Book] (https://www.nps.gov/reserve?a=1&b=2)\n- Bring ID\nMap (https://www.nps.gov/map.jpg)';
+    http.route({
+      match: () => true,
+      respond: Response.json({ total: '1', data: [{ description }] }),
+    });
+    const result = await runToolContract(npsFindEvents, { parkCode: 'hamp' });
+    expect(result.structuredContent).toMatchObject({ events: [{ description: expected }] });
+    const markdown = result.content
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('\n');
+    expect(readText(parser.parse(markdown, {}))).toContain(expected);
+  });
+
+  it('combines only seven identical hours, retaining every key in structured schedules', async () => {
+    const days = (value: string) => ({
+      monday: value,
+      tuesday: value,
+      wednesday: value,
+      thursday: value,
+      friday: value,
+      saturday: value,
+      sunday: value,
+    });
+    const special = '*Open*\n- [late]';
+    const operatingHours = [
+      {
+        standardHours: days(special),
+        exceptions: [
+          { exceptionHours: days('Closed') },
+          { exceptionHours: { sunday: 'unknown' } },
+          { exceptionHours: {} },
+        ],
+      },
+      {},
+    ];
+    http.route({
+      match: () => true,
+      respond: Response.json({ data: [{ parkCode: 'bost', operatingHours }] }),
+    });
+    const result = await runToolContract(npsGetPark, { parkCode: ['bost'], fields: ['hours'] });
+    expect(result.structuredContent).toMatchObject({
+      parks: [
+        {
+          operatingHours: [
+            {
+              standardHours: days(special),
+              exceptions: [
+                { hours: days('Closed') },
+                { hours: { ...days(''), sunday: 'unknown' } },
+                { hours: null },
+              ],
+            },
+            { standardHours: days('') },
+          ],
+        },
+      ],
+    });
+    const markdown = result.content
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('\n');
+    const decoded = readText(parser.parse(markdown, {}));
+    expect(decoded).toContain(`Every day ${special}`);
+    expect(decoded).toContain('Every day Closed');
+    expect(decoded).toContain(
+      'Mon unknown · Tue unknown · Wed unknown · Thu unknown · Fri unknown · Sat unknown · Sun unknown',
+    );
+    expect(decoded).toContain('Hours unknown');
+    expect(decoded).toContain('Every day unknown');
+  });
+
   const cases = [
     {
       tool: npsFindParks,
@@ -59,7 +134,7 @@ describe('CommonMark data parity', () => {
     },
     {
       tool: npsGetPark,
-      args: { parkCode: ['yose'] },
+      args: { parkCode: ['yose'], fields: ['images'] },
       key: 'parks',
       field: 'fullName',
       record: {
@@ -82,7 +157,29 @@ describe('CommonMark data parity', () => {
       args: { parkCode: 'yose' },
       key: 'campgrounds',
       field: 'name',
-      record: { parkCode: 'yose', name: label, description: prose, url },
+      record: {
+        parkCode: 'yose',
+        name: label,
+        description: prose,
+        url,
+        amenities: { foodStorageLockers: prose, potableWater: ['Yes - seasonal'] },
+        accessibility: { rvInfo: prose, fireStovePolicy: prose, accessRoads: [prose] },
+        fees: [{ title: label, cost: '25.00', description: prose }],
+      },
+    },
+    {
+      tool: npsFindVisitorCenters,
+      args: { parkCode: 'yose' },
+      key: 'visitorCenters',
+      field: 'name',
+      record: {
+        parkCode: 'yose',
+        name: label,
+        description: prose,
+        url,
+        amenities: [prose],
+        passportStampLocationDescription: prose,
+      },
     },
     {
       tool: npsGetActivities,

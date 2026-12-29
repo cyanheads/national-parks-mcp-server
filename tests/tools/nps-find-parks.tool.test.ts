@@ -33,6 +33,7 @@ function makePark(overrides?: Partial<NpsParkSummary>): NpsParkSummary {
     latitude: 37.85,
     longitude: -119.56,
     activities: ['Hiking', 'Camping'],
+    topics: [],
     entranceFee: '35.00',
     entranceFeeTitle: null,
     url: 'https://www.nps.gov/yose/',
@@ -48,6 +49,111 @@ describe('nps_find_parks', () => {
     ctx = createMockContext({ errors: npsFindParks.errors });
     vi.mocked(getNpsService).mockReturnValue({ findParks } as never);
     findParks.mockReset();
+  });
+
+  it('intersects topic, activity and radius before distance paging, even across the date line', async () => {
+    const data = [
+      {
+        ...makePark({ parkCode: 'hike', latitude: 0, longitude: -179.5 }),
+        topics: ['Dinosaurs', 'Fossils'],
+      },
+      {
+        ...makePark({ parkCode: 'near', latitude: 0, longitude: 179.5 }),
+        topics: ['Dinosaurs', 'Dinosaur Tracks'],
+      },
+      { ...makePark({ parkCode: 'away', latitude: 0, longitude: 175 }), topics: ['Dinosaurs'] },
+      { ...makePark({ parkCode: 'none', latitude: null, longitude: null }), topics: ['Dinosaurs'] },
+      { ...makePark({ parkCode: 'skip', latitude: 0, longitude: 179.4 }), topics: ['Fossils'] },
+      {
+        ...makePark({ parkCode: 'camp', latitude: 0, longitude: 179.4, activities: ['Camping'] }),
+        topics: ['Dinosaurs'],
+      },
+    ];
+    findParks.mockResolvedValue({ total: data.length, data });
+    const filters = {
+      query: 'hike',
+      stateCode: ' ca ',
+      latitude: 0,
+      longitude: 179.5,
+      topic: ' Dino ',
+      activity: 'hIk',
+      limit: 1,
+    };
+    const result = await runToolContract(npsFindParks, filters);
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 2,
+      parks: [
+        { parkCode: 'near', distanceMiles: 0, matchedTopics: ['Dinosaurs', 'Dinosaur Tracks'] },
+      ],
+      truncated: true,
+    });
+    expect(contentText(result)).toContain('Dinosaur Tracks');
+    expect(contentText(result)).toContain('0 miles');
+    expect(contentText(result)).toMatch(/coordinates/i);
+    expect(contentText(result)).toContain('start=1');
+    const page = await runToolContract(npsFindParks, { ...filters, start: 1 });
+    expect(page.structuredContent).toMatchObject({
+      totalCount: 2,
+      parks: [{ parkCode: 'hike', distanceMiles: expect.closeTo(69.1, 1) }],
+    });
+    expect(findParks).toHaveBeenLastCalledWith(
+      expect.objectContaining({ start: 0, stateCode: 'CA', query: 'hike', limit: 1000 }),
+      expect.anything(),
+    );
+    const past = await runToolContract(npsFindParks, { ...filters, start: 2 });
+    expect(contentText(past)).toContain('past the end');
+    expect(contentText(past)).not.toMatch(/nearest|available activities/i);
+  });
+
+  it('measures before rounding and names the nearest otherwise matching park', async () => {
+    findParks.mockResolvedValue({
+      total: 2,
+      data: [
+        { ...makePark({ parkCode: 'yose', latitude: 1, longitude: 0 }), topics: ['Geology'] },
+        { ...makePark({ parkCode: 'acad', latitude: 0, longitude: 0 }), topics: ['History'] },
+      ],
+    });
+    const args = { latitude: 0, longitude: 0, topic: 'geology' };
+    const miss = await runToolContract(npsFindParks, { ...args, radiusMiles: 69.09 });
+    expect(miss.structuredContent).toMatchObject({
+      parks: [],
+      totalCount: 0,
+      notice: expect.stringMatching(/nearest.*yose/i),
+    });
+    const hit = await runToolContract(npsFindParks, { ...args, radiusMiles: 69.1 });
+    expect(hit.structuredContent).toMatchObject({
+      parks: [{ parkCode: 'yose', matchedTopics: ['Geology'] }],
+    });
+    const hint = await runToolContract(npsFindParks, { ...args, activity: 'hike' });
+    expect(contentText(hint)).toContain('Hiking');
+    const topic = await runToolContract(npsFindParks, {
+      latitude: 0,
+      longitude: 0,
+      radiusMiles: 10,
+      topic: 'dinosaur',
+    });
+    expect(contentText(topic)).toContain('History');
+    expect(contentText(topic)).not.toContain('Geology');
+  });
+
+  it.each([
+    { latitude: 0 },
+    { longitude: 0 },
+    { radiusMiles: 1 },
+    { latitude: -91, longitude: 0 },
+    { latitude: 0, longitude: 181 },
+    { latitude: 0, longitude: 0, radiusMiles: -1 },
+  ])('rejects invalid geography %j before fetching', async (args) => {
+    const result = await runToolContract(npsFindParks, args);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        data: {
+          reason: 'invalid_location',
+          recovery: { hint: expect.stringContaining('longitude') },
+        },
+      },
+    });
+    expect(findParks).not.toHaveBeenCalled();
   });
 
   it('resolves a query to parks carrying the parkCode spine', async () => {

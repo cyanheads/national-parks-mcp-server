@@ -1,45 +1,29 @@
 /**
- * @fileoverview nps_find_parks — the entry-point tool. Resolves a place name,
- * state, or free-text query to NPS parks, returning the parkCode spine plus a
- * trip-planning summary. Two local passes run over the full matched set (never a
- * single upstream page): an `activity` filter (the API has no activity param)
- * and a relevance re-rank for `query` (the API's `q` returns no relevance order,
- * so exact parkCode/name matches are sorted ahead of description-only matches
- * before the page is sliced).
+ * @fileoverview Resolve NPS destinations by relevance or straight-line distance.
  * @module mcp-server/tools/definitions/nps-find-parks.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import { parseStateCodeList } from '@/mcp-server/tools/park-code.js';
 import { getNpsService } from '@/services/nps/nps-service.js';
 import type { NpsParkSummary } from '@/services/nps/types.js';
 
-/**
- * Upstream page size used when a local pass — the `activity` filter or the
- * `query` re-rank — needs the whole matched set rather than one page. `/parks`
- * has no activity param and returns no relevance order, so both passes are only
- * honest over the full set matched by query/stateCode — one request covers it
- * (474 sites service-wide as of 2026-07; the API caps nothing and returns
- * min(limit, total)). query and stateCode still narrow upstream first (NPS `q`
- * alone cuts "yosemite" to 3 matches), so the full-catalog fetch is the worst
- * case, not the common one. Paired with `start: 0`: an upstream offset combined
- * with a local pass silently skips records before the filter/ranker sees them,
- * so the two must never co-occur.
- */
+/** Fetch from zero whenever a filter or ordering depends on the whole matched set. */
 const LOCAL_PROCESSING_FETCH_LIMIT = 1000;
 
 export const npsFindParks = tool('nps_find_parks', {
   title: 'national-parks-mcp-server: find parks',
   description:
-    "Resolve a place name, US state, or free-text query to National Park Service parks — the required first step before the detail tools. Returns each park's parkCode (the key nps_get_park, nps_get_alerts, nps_find_campgrounds, nps_get_activities, and nps_find_events all use) plus a compact trip-planning summary (designation, states, description, coordinates, headline activities, entrance fee, NPS page). Coverage is US NPS sites only — national parks, monuments, historic sites, seashores — not state parks and not Forest Service or BLM land.",
+    'Resolve a place, state, topic, activity or coordinate pair to US National Park Service sites. Start here to find the parkCode for park details, alerts, campgrounds, activities, events, visitor centers and visitation counts. Each summary includes designation, states, coordinates, activities, the first listed fee and the NPS page. Excludes state parks, Forest Service and BLM lands.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     query: z
       .string()
       .optional()
       .describe(
-        'Free-text search across park names and descriptions (e.g. "yosemite", "civil war", "redwood"). Exact parkCode or name matches lead, then other name matches, then parks that only mention the term in their description — ranked across every match before start/limit apply. Omit to browse by state. At least one of query or stateCode is recommended; with neither, returns the first page of all ~470 NPS sites.',
+        'Search park names and descriptions (e.g. "yosemite", "civil war"). Any word can match. Exact codes and names lead, followed by name prefixes, other name matches and remaining results. NPS relevance orders each group. Coordinates switch to nearest first. Omit all filters to browse.',
       ),
     stateCode: z
       .string()
@@ -52,6 +36,26 @@ export const npsFindParks = tool('nps_find_parks', {
       .optional()
       .describe(
         'Filter to parks offering an activity, matched against each park\'s activities list (e.g. "hiking", "camping", "stargazing"). Case-insensitive substring match, combined with query/stateCode and applied before start/limit, so totalCount counts every matching park, not one page. Use nps_get_park to see a park\'s full activity list.',
+      ),
+    topic: z
+      .string()
+      .optional()
+      .describe(
+        'Case-insensitive substring of an NPS topic name (e.g. "Dinosaur" or "Civil War"). Combined with the other filters before paging. Use nps_get_park to see all topics.',
+      ),
+    latitude: z
+      .number()
+      .optional()
+      .describe('Center latitude in decimal degrees, -90 to 90. Supply longitude too.'),
+    longitude: z
+      .number()
+      .optional()
+      .describe('Center longitude in decimal degrees, -180 to 180. Supply latitude too.'),
+    radiusMiles: z
+      .number()
+      .optional()
+      .describe(
+        'Maximum straight-line distance in miles from the supplied coordinates, inclusive. Defaults to 100 miles with a coordinate pair. Use zero for an exact location.',
       ),
     limit: z
       .number()
@@ -106,6 +110,18 @@ export const npsFindParks = tool('nps_find_parks', {
               .describe(
                 'Activity names available at the park (e.g. "Hiking", "Camping"). May be empty.',
               ),
+            matchedTopics: z
+              .array(z.string())
+              .optional()
+              .describe(
+                'NPS topic names matching the topic filter. Only present for topic searches.',
+              ),
+            distanceMiles: z
+              .number()
+              .optional()
+              .describe(
+                'Straight-line miles from the search point to the published park coordinates, rounded to one decimal. This is neither road mileage nor distance to an entrance. Only present for coordinate searches.',
+              ),
             entranceFee: z
               .string()
               .nullable()
@@ -148,12 +164,14 @@ export const npsFindParks = tool('nps_find_parks', {
       .describe('The limit applied to this response (populated when results were truncated).'),
     appliedFilters: z
       .string()
-      .describe('Echo of the filters as applied (query / stateCode / activity).'),
+      .describe(
+        'Search filters as applied, including the center and radius in miles when supplied.',
+      ),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance on the result set: how to broaden a search that matched nothing, the start value for the next page when more parks matched, the way back when start ran past the end, and a best-effort disclosure when the activity scan could not cover every site.',
+        'Guidance on the result set: how to broaden a search that matched nothing, the start value for the next page when more parks matched, the way back when start ran past the end, and a best-effort disclosure when an activity, topic, radius or text search could not scan every site.',
       ),
   },
   enrichmentTrailer: {
@@ -165,75 +183,79 @@ export const npsFindParks = tool('nps_find_parks', {
   },
   errors: [
     {
+      reason: 'invalid_location',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'Missing coordinate, latitude or longitude outside its range, or a negative radius.',
+      recovery:
+        'Provide latitude from -90 to 90 and longitude from -180 to 180 together, with an optional nonnegative radiusMiles.',
+    },
+    {
       reason: 'invalid_state_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A stateCode token is not two letters.',
+      when: 'A stateCode token is not a recognized US state or territory code.',
       recovery:
         'Provide two-letter US state/territory codes, comma-separated (e.g. "CA" or "WY,MT,ID").',
     },
   ],
 
   async handler(input, ctx) {
-    // Code-format validation runs HERE, not as a schema .regex(): a schema
-    // rejection reaches the client as -32602 invalid_arguments with only the
-    // pattern as its hint, so the declared reason and recovery never would (#3).
-    if (input.stateCode && !input.stateCode.split(',').every((t) => /^[A-Za-z]{2}$/.test(t))) {
+    const query = input.query?.trim() || undefined;
+    const stateCode = parseStateCodeList(input.stateCode);
+    if (stateCode === null) {
       throw ctx.fail(
         'invalid_state_code',
-        `stateCode "${input.stateCode}" must be two-letter code(s), comma-separated.`,
+        `stateCode "${input.stateCode}" must contain valid two-letter US state or territory codes, comma-separated.`,
       );
     }
 
-    // Two-mode fetch. A local pass — the activity filter or the query re-rank —
-    // cannot compose with an upstream offset: `start` would skip records upstream
-    // before the pass ever saw them. So when either is active, pull the whole
-    // matched set from offset 0 and slice here; with neither, `start`/`limit`
-    // pass straight through as the cheap page fetch.
+    const { latitude, longitude, radiusMiles } = input;
+    if (
+      (latitude === undefined) !== (longitude === undefined) ||
+      (latitude !== undefined && Math.abs(latitude) > 90) ||
+      (longitude !== undefined && Math.abs(longitude) > 180) ||
+      (radiusMiles !== undefined && (latitude === undefined || radiusMiles < 0))
+    ) {
+      throw ctx.fail(
+        'invalid_location',
+        'A radius search requires a valid coordinate pair and a nonnegative radius.',
+      );
+    }
+    const center =
+      latitude !== undefined && longitude !== undefined
+        ? { latitude, longitude, radiusMiles: radiusMiles ?? 100 }
+        : undefined;
     const activity = input.activity?.trim();
-    const query = input.query?.trim();
-    const localProcessing = Boolean(activity) || Boolean(query);
+    const topic = input.topic?.trim();
+    const localProcessing = Boolean(activity || topic || query || center);
     const result = await getNpsService().findParks(
       {
-        query: input.query,
-        stateCode: input.stateCode,
+        query,
+        stateCode,
         limit: localProcessing ? LOCAL_PROCESSING_FETCH_LIMIT : input.limit,
         start: localProcessing ? 0 : input.start,
       },
       ctx,
     );
-
-    let parks = result.data;
-    let total = result.total;
     const notices: string[] = [];
-
-    if (activity) {
-      // The upstream total is pre-filter; a shortfall means the corpus outgrew
-      // the fetch limit and the filter only saw the first slice of it.
-      const scannedWholeCorpus = result.data.length >= result.total;
-      const needle = activity.toLowerCase();
-      parks = parks.filter((p) => p.activities.some((a) => a.toLowerCase().includes(needle)));
-      total = parks.length;
-      if (!scannedWholeCorpus) {
-        notices.push(
-          `Only the first ${result.data.length} of ${result.total} sites were scanned for activity="${activity}", so this is a best-effort match rather than every one — narrow with stateCode or query for an exhaustive result.`,
-        );
-      }
+    if (localProcessing && result.data.length < result.total) {
+      notices.push(
+        `Only the first ${result.data.length} of ${result.total} sites were scanned. These are best-effort results. Narrow the query or state filter.`,
+      );
     }
-
-    // Re-rank the FULL matched set (not the page) so exact parkCode/name matches
-    // lead. NPS `/parks` is alphabetical-by-code with no relevance order, so an
-    // exact match can sit anywhere — even past the caller's page. Ranking the
-    // already-sliced page would bury it exactly as the raw upstream order does.
-    if (query) parks = rankByRelevance(parks, query);
-
-    // Slice locally when we pulled the whole set (filter and/or re-rank). The
-    // plain page path already returned exactly the requested window upstream.
-    if (localProcessing) parks = parks.slice(input.start, input.start + input.limit);
-
+    const ranked = query ? rankByRelevance(result.data, query) : result.data;
+    const selected = selectParks(ranked, activity, topic, center, notices);
+    const total = activity || topic || center ? selected.length : result.total;
+    const parks = localProcessing
+      ? selected.slice(input.start, input.start + input.limit)
+      : selected;
     const filters = [
-      input.query ? `query="${input.query}"` : null,
-      input.stateCode ? `stateCode=${input.stateCode}` : null,
+      query ? `query="${query}"` : null,
+      stateCode ? `stateCode=${stateCode}` : null,
       activity ? `activity="${activity}"` : null,
+      topic ? `topic="${topic}"` : null,
+      center
+        ? `latitude=${center.latitude}, longitude=${center.longitude}, radiusMiles=${center.radiusMiles}`
+        : null,
     ].filter(Boolean);
     ctx.enrich({ appliedFilters: filters.length > 0 ? filters.join(', ') : 'none' });
     ctx.enrich.total(total);
@@ -251,7 +273,7 @@ export const npsFindParks = tool('nps_find_parks', {
       notices.push(
         total > 0
           ? `No sites on this page: start=${input.start} is past the end of ${total} matching site(s). Re-request with start=0 to see them.`
-          : `No NPS sites matched ${filters.length > 0 ? filters.join(', ') : 'your search'}. Broaden the query, verify the two-letter state code, or drop the activity filter. Coverage is US NPS sites only — not state parks or Forest Service / BLM land.`,
+          : `No NPS sites matched ${filters.length > 0 ? filters.join(', ') : 'your search'}. Broaden the query, verify the two-letter state code, or relax a filter. Coverage is US NPS sites only — not state parks or Forest Service / BLM land.`,
       );
     }
 
@@ -272,9 +294,7 @@ export const npsFindParks = tool('nps_find_parks', {
 
   format: (result) => {
     if (result.parks.length === 0) {
-      return [
-        { type: 'text', text: 'No parks matched. See the notice for how to broaden the search.' },
-      ];
+      return [{ type: 'text', text: 'No parks on this page. See the result notice.' }];
     }
     const lines: string[] = [`## ${result.parks.length} parks`, ''];
     for (const p of result.parks) {
@@ -283,6 +303,12 @@ export const npsFindParks = tool('nps_find_parks', {
         `**parkCode:** ${escapeMarkdownInline(p.parkCode)} | **${escapeMarkdownInline(p.designation || 'NPS site')}** | **States:** ${escapeMarkdownInline(p.states || 'n/a')}`,
       );
       if (p.description) lines.push(escapeMarkdownInline(p.description));
+      if (p.distanceMiles !== undefined)
+        lines.push(
+          `**Straight-line distance:** ${p.distanceMiles} miles to the published park coordinates`,
+        );
+      if (p.matchedTopics)
+        lines.push(`**Matched topics:** ${escapeMarkdownInline(p.matchedTopics.join(', '))}`);
       lines.push(formatActivities(p));
       const fee =
         p.entranceFee === null ? 'Unspecified' : `$${escapeMarkdownInline(p.entranceFee)}`;
@@ -299,7 +325,91 @@ export const npsFindParks = tool('nps_find_parks', {
   },
 });
 
-function formatActivities(p: NpsParkSummary): string {
+type Center = { latitude: number; longitude: number; radiusMiles: number };
+type ParkMatch = Omit<NpsParkSummary, 'topics'> & {
+  distanceMiles?: number;
+  matchedTopics?: string[];
+};
+
+/** Haversine distance with the IUGG mean Earth radius in miles. */
+function milesFrom(center: Center, latitude: number, longitude: number): number {
+  const radians = Math.PI / 180;
+  const a =
+    Math.sin(((latitude - center.latitude) * radians) / 2) ** 2 +
+    Math.cos(center.latitude * radians) *
+      Math.cos(latitude * radians) *
+      Math.sin(((longitude - center.longitude) * radians) / 2) ** 2;
+  return 2 * 3958.7613 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/** Suggestions relax only the filter they describe. Distance comparisons precede rounding. */
+function selectParks(
+  rows: NpsParkSummary[],
+  activity: string | undefined,
+  topic: string | undefined,
+  center: Center | undefined,
+  notices: string[],
+): ParkMatch[] {
+  const activities = new Set<string>();
+  const topics = new Set<string>();
+  const matches: ParkMatch[] = [];
+  const nearby: (ParkMatch & { distanceMiles: number })[] = [];
+  const activityNeedle = activity?.toLowerCase();
+  const topicNeedle = topic?.toLowerCase();
+  let nearest: { code: string; name: string; miles: number } | undefined;
+  let unlocated = 0;
+  for (const { topics: labels, ...park } of rows) {
+    const activityFits =
+      !activityNeedle || park.activities.some((a) => a.toLowerCase().includes(activityNeedle));
+    const matchedTopics = topicNeedle
+      ? labels.filter((t) => t.toLowerCase().includes(topicNeedle))
+      : undefined;
+    const topicFits = !matchedTopics || matchedTopics.length > 0;
+    const match: ParkMatch = matchedTopics ? { ...park, matchedTopics } : park;
+    if (center) {
+      if (
+        park.latitude == null ||
+        park.longitude == null ||
+        Math.abs(park.latitude) > 90 ||
+        Math.abs(park.longitude) > 180
+      ) {
+        if (activityFits && topicFits) unlocated++;
+        continue;
+      }
+      const miles = milesFrom(center, park.latitude, park.longitude);
+      if (miles > center.radiusMiles) {
+        if (activityFits && topicFits && (!nearest || nearest.miles > miles))
+          nearest = { code: park.parkCode, name: park.fullName, miles };
+        continue;
+      }
+      if (activityFits && topicFits) nearby.push({ ...match, distanceMiles: miles });
+    }
+    if (activity && topicFits) for (const a of park.activities) activities.add(a);
+    if (topic && activityFits) for (const t of labels) topics.add(t);
+    if (!center && activityFits && topicFits) matches.push(match);
+  }
+  if (unlocated)
+    notices.push(
+      `Distance unknown for ${unlocated} otherwise matching site(s) without usable coordinates. They are excluded from the radius search.`,
+    );
+  if (!matches.length && !nearby.length) {
+    if (nearest)
+      notices.push(
+        `Nearest known site matching the other filters: ${nearest.name} (${nearest.code}), ${nearest.miles.toFixed(1)} miles away.`,
+      );
+    if (activities.size)
+      notices.push(`Available activities: ${[...activities].sort().join(', ')}.`);
+    if (topics.size) notices.push(`Available topics: ${[...topics].sort().join(', ')}.`);
+  }
+  if (center) {
+    nearby.sort((a, b) => a.distanceMiles - b.distanceMiles);
+    for (const park of nearby) park.distanceMiles = Number(park.distanceMiles.toFixed(1));
+    return nearby;
+  }
+  return matches;
+}
+
+function formatActivities(p: Pick<NpsParkSummary, 'activities'>): string {
   if (p.activities.length === 0) return '**Activities:** none listed';
   // Render the full list — structuredContent carries every activity, so the text
   // channel must too, or content[]-only clients silently see fewer of them.

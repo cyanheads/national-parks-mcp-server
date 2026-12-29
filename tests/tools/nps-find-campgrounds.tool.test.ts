@@ -12,7 +12,7 @@ import {
 } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { npsFindCampgrounds } from '@/mcp-server/tools/definitions/nps-find-campgrounds.tool.js';
-import type { NpsCampground } from '@/services/nps/types.js';
+import type { NpsCampground } from '@/services/nps/campgrounds.js';
 
 vi.mock('@/services/nps/nps-service.js', () => ({
   getNpsService: vi.fn(),
@@ -46,11 +46,32 @@ function makeCampground(overrides?: Partial<NpsCampground>): NpsCampground {
     reservationUrl: 'https://recreation.gov',
     fee: '30.00',
     feeTitle: null,
+    fees: [{ cost: '30.00', title: '', description: '' }],
+    rvInfo: null,
+    accessRoads: null,
+    fireAndStovePolicy: null,
+    amenityDetails: {
+      potableWater: null,
+      showers: null,
+      dumpStation: null,
+      toilets: null,
+      trashCollection: null,
+      foodStorageLockers: null,
+      cellPhoneReception: null,
+      campStore: null,
+      firewoodForSale: null,
+      laundry: null,
+      amphitheater: null,
+      iceForSale: null,
+      internet: null,
+      hostOnsite: null,
+    },
     amenities: {
       potableWater: true,
       showers: false,
       dumpStation: true,
       rvAllowed: true,
+      trailersAllowed: null,
       toilets: true,
       trashCollection: true,
     },
@@ -106,6 +127,7 @@ describe('nps_find_campgrounds', () => {
       data: [
         {
           ...makeCampground({ fee: null }),
+          fees: [{ cost: '', title: 'Walk-in [group] *site*', description: '' }],
           feeTitle: 'Walk-in [group] *site*',
           electricalHookupSites: 0,
           rvMaxLengthFt: 40,
@@ -186,6 +208,7 @@ describe('nps_find_campgrounds', () => {
           reservableSites: null,
           firstComeSites: null,
           fee: null,
+          fees: [],
           accessibility: null,
           url: null,
           amenities: {
@@ -193,6 +216,7 @@ describe('nps_find_campgrounds', () => {
             showers: null,
             dumpStation: null,
             rvAllowed: null,
+            trailersAllowed: null,
             toilets: null,
             trashCollection: null,
           },
@@ -270,6 +294,7 @@ describe('nps_find_campgrounds', () => {
             showers: false,
             dumpStation: true,
             rvAllowed: null,
+            trailersAllowed: null,
             toilets: null,
             trashCollection: null,
           },
@@ -312,6 +337,202 @@ describe('nps_find_campgrounds', () => {
       });
     }
 
+    it('keeps a positive service alongside split negatives and the first price independent of later prices', async () => {
+      upstream({
+        parkCode: 'zion',
+        amenities: { potableWater: ['Yes - seasonal', 'Water', ' but not potable'] },
+        fees: [{ title: 'Winter' }, { title: 'Summer', cost: '20.00' }],
+      });
+      const result = await runToolContract(npsFindCampgrounds, { parkCode: 'zion' });
+      expect(result.structuredContent).toMatchObject({
+        campgrounds: [{ amenities: { potableWater: true }, fee: null, feeTitle: 'Winter' }],
+      });
+      expect(contentText(result)).toContain('Potable water: Yes');
+      expect(contentText(result)).toContain('Unspecified · Winter');
+    });
+
+    it('keeps mixed and seasonal amenity wording beside each classification', async () => {
+      upstream({
+        parkCode: 'glac',
+        amenities: {
+          potableWater: ['Water', ' ', ' but not potable'],
+          toilets: ['Vault Toilets - year round', 'No Toilets'],
+          showers: ['Hot - Seasonal', 'None'],
+          dumpStation: 'Yes - seasonal',
+          trashRecyclingCollection: 'Yes - year round',
+        },
+      });
+      const result = await runToolContract(npsFindCampgrounds, { parkCode: 'glac' });
+      expect(result.structuredContent).toMatchObject({
+        campgrounds: [
+          {
+            amenities: { potableWater: false, toilets: true, showers: true },
+            amenityDetails: {
+              potableWater: 'Water, but not potable',
+              toilets: 'Vault Toilets - year round; No Toilets',
+              showers: 'Hot - Seasonal; None',
+              dumpStation: 'Yes - seasonal',
+              trashCollection: 'Yes - year round',
+            },
+          },
+        ],
+      });
+      const text = contentText(result);
+      expect(text).toContain('Potable water: No (Water, but not potable)');
+      expect(text).toContain('Toilets: Yes (Vault Toilets - year round; No Toilets)');
+      expect(text).toContain('Showers: Yes (Hot - Seasonal; None)');
+      expect(text).toContain('Dump station: Yes - seasonal');
+      expect(text).toContain('Trash collection: Yes - year round');
+    });
+
+    it.each([
+      ['1', '0', '0', true, false, 'Not allowed'],
+      ['0', '1', '0', false, true, 'Unspecified'],
+      ['0', 'unknown', undefined, false, null, 'Unspecified'],
+      ['1', '1', '22', true, true, '22 ft'],
+    ] as const)(
+      'separates RV %s and trailer %s flags from the %s ft limit and notes',
+      async (rvAllowed, trailerAllowed, trailerMaxLength, rv, trailer, length) => {
+        upstream({
+          parkCode: 'redw',
+          accessibility: {
+            rvAllowed,
+            trailerAllowed,
+            trailerMaxLength,
+            rvInfo: '<p>RVs &amp; trailers prohibited.</p>',
+          },
+        });
+        const result = await runToolContract(npsFindCampgrounds, { parkCode: 'redw' });
+        expect(result.structuredContent).toMatchObject({
+          campgrounds: [
+            {
+              amenities: { rvAllowed: rv, trailersAllowed: trailer },
+              trailerMaxLengthFt: trailerMaxLength === '22' ? 22 : null,
+              rvInfo: 'RVs & trailers prohibited.',
+            },
+          ],
+        });
+        const text = contentText(result);
+        expect(text).toContain('RVs & trailers prohibited.');
+        expect(text).toContain(`Trailer max length:** ${length}`);
+        expect(text).toContain(
+          `Trailers allowed: ${trailer === null ? 'Unknown' : trailer ? 'Yes' : 'No'}`,
+        );
+      },
+    );
+
+    it('lists every fee in order with repeated prices, a missing amount, and literal titles', async () => {
+      upstream({
+        parkCode: 'zion',
+        fees: [
+          { title: 'Winter [site]', description: '<p>One &amp; two.</p><p>Three.</p>' },
+          { title: 'Tent', cost: '20.00' },
+          { title: 'RV', cost: '20.00' },
+          { title: 'Primitive', cost: '0.00' },
+        ],
+      });
+      const result = await runToolContract(npsFindCampgrounds, { parkCode: 'zion' });
+      expect(result.structuredContent).toMatchObject({
+        campgrounds: [
+          {
+            fee: null,
+            feeTitle: 'Winter [site]',
+            fees: [
+              { cost: '', title: 'Winter [site]', description: 'One & two.\nThree.' },
+              { cost: '20.00', title: 'Tent' },
+              { cost: '20.00', title: 'RV' },
+              { cost: '0.00', title: 'Primitive' },
+            ],
+          },
+        ],
+      });
+      const text = contentText(result);
+      expect(text).toContain('Unspecified · Winter \\[site\\]');
+      expect(text).toMatch(
+        /One & two\..*?\nThree\.[\s\S]*\$20\.00 · Tent[\s\S]*\$20\.00 · RV[\s\S]*\$0\.00 · Primitive/,
+      );
+    });
+
+    it('distinguishes seasonal facilities, access and fire guidance from permission', async () => {
+      upstream({
+        parkCode: 'glac',
+        amenities: {
+          foodStorageLockers: 'Yes - year round',
+          campStore: 'Yes - seasonal',
+          cellPhoneReception: 'No',
+          laundry: 'No',
+          firewoodForSale: 'Yes - seasonal',
+          amphitheater: 'Yes - year round',
+          iceAvailableForSale: 'No',
+          internetConnectivity: 'Yes - seasonal',
+          staffOrVolunteerHostOnsite: 'Yes - year round',
+        },
+        accessibility: {
+          accessRoads: ['No Roads', ' ', 'Unpaved Roads - 4WD/High clearance required'],
+          fireStovePolicy: '<p>Tables &amp; rings.</p>',
+        },
+      });
+      const result = await runToolContract(npsFindCampgrounds, { parkCode: 'glac' });
+      expect(result.structuredContent).toMatchObject({
+        campgrounds: [
+          {
+            accessRoads: ['No Roads', 'Unpaved Roads - 4WD/High clearance required'],
+            fireAndStovePolicy: 'Tables & rings.',
+            amenityDetails: {
+              foodStorageLockers: 'Yes - year round',
+              campStore: 'Yes - seasonal',
+              cellPhoneReception: 'No',
+              laundry: 'No',
+              firewoodForSale: 'Yes - seasonal',
+              amphitheater: 'Yes - year round',
+              iceForSale: 'No',
+              internet: 'Yes - seasonal',
+              hostOnsite: 'Yes - year round',
+            },
+          },
+        ],
+      });
+      const text = contentText(result);
+      expect(text).toContain('No Roads; Unpaved Roads - 4WD/High clearance required');
+      expect(text).toContain('Tables & rings.');
+      expect(text).toContain('nps_get_alerts');
+      expect(text).toContain('Food storage lockers: Yes - year round');
+      expect(text).toContain('Camp store: Yes - seasonal');
+      expect(text).toContain('Cell phone reception: No');
+      expect(text).toContain('Laundry: No');
+      expect(text).toContain('Amphitheater: Yes - year round');
+      expect(text).toContain('Firewood for sale: Yes - seasonal');
+      expect(text).toContain('Ice for sale: No');
+      expect(text).toContain('Internet: Yes - seasonal');
+      expect(text).toContain('Host onsite: Yes - year round');
+    });
+
+    it('returns unknowns for blank and absent details, including roads and fees', async () => {
+      upstream({
+        parkCode: 'amme',
+        amenities: { campStore: ' ', toilets: [] },
+        accessibility: { accessRoads: [' '], rvInfo: ' ', fireStovePolicy: '' },
+      });
+      const result = await runToolContract(npsFindCampgrounds, { parkCode: 'amme' });
+      expect(result.structuredContent).toMatchObject({
+        campgrounds: [
+          {
+            fees: [],
+            fee: null,
+            feeTitle: null,
+            rvInfo: null,
+            accessRoads: null,
+            fireAndStovePolicy: null,
+            amenityDetails: { toilets: null, campStore: null, iceForSale: null },
+            amenities: { trailersAllowed: null },
+          },
+        ],
+      });
+      expect(contentText(result)).toContain('Campground fees:** Unspecified');
+      expect(contentText(result)).toContain('Access roads:** Unknown');
+      expect(contentText(result)).toContain('Camp store: Unknown');
+    });
+
     it('reports every empty upstream amenity as null / Unknown on both surfaces', async () => {
       upstream({
         id: 'amme-cg',
@@ -335,6 +556,7 @@ describe('nps_find_campgrounds', () => {
         showers: null,
         dumpStation: null,
         rvAllowed: false,
+        trailersAllowed: null,
         toilets: null,
         trashCollection: null,
       });
@@ -374,7 +596,7 @@ describe('nps_find_campgrounds', () => {
       const schema = npsFindCampgrounds.output.toJSONSchema() as Node;
       const amenities =
         schema.properties?.campgrounds?.items?.properties?.amenities?.properties ?? {};
-      expect(Object.keys(amenities)).toHaveLength(6);
+      expect(Object.keys(amenities)).toHaveLength(7);
       for (const field of Object.values(amenities)) {
         expect(JSON.stringify(field)).toContain('"null"');
         expect(JSON.stringify(field)).toContain('null when NPS published no value');
