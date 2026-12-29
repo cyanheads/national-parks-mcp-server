@@ -93,6 +93,9 @@ function address(fields: Map<string, string>, key: 'href' | 'src'): string | und
   return /^https?:\/\//i.test(raw) ? raw : url.href;
 }
 
+/** Text that stays attached to a preceding address. Anything else needs a space. */
+const ATTACHED = /^[\s.,;:!?%)\]}'"’”…/–—-]/;
+
 const BLOCK = /^(?:p|br|hr|h[1-6]|li|ul|ol|div|section|article|blockquote|tr|table)$/;
 
 /** Convert NPS HTML to prose. Decode references once, after recognizing markup. */
@@ -104,9 +107,12 @@ export function plainText(value: string | undefined | null): string {
 
   const out: string[] = [];
   let itemPending = false;
+  let afterAddress = false;
   function append(text: string) {
     if (!text) return;
     if (itemPending && text.trim()) itemPending = false;
+    if (afterAddress && !ATTACHED.test(text)) out.push(' ');
+    afterAddress = false;
     out.push(text.replace(/\s+/g, ' '));
   }
 
@@ -116,6 +122,7 @@ export function plainText(value: string | undefined | null): string {
     const label = out.slice(anchor.index).join('').trim();
     if (!label) append(anchor.target);
     else if (label !== anchor.target) out.push(` (${anchor.target})`);
+    afterAddress = true;
     anchor = undefined;
   }
 
@@ -127,10 +134,8 @@ export function plainText(value: string | undefined | null): string {
     const closing = tag.startsWith('/');
     const name = /^\/?([a-z0-9]+)(?=[\s/]|$)/i.exec(tag)?.[1]?.toLowerCase();
     if (name === 'a') {
-      const adjacent = anchor && !closing;
       finishLink();
       if (!closing) {
-        if (adjacent) out.push(' ');
         const target = address(attributes(tag.slice(1)), 'href');
         if (target) anchor = { index: out.length, target };
       }
@@ -140,6 +145,7 @@ export function plainText(value: string | undefined | null): string {
       const source = address(fields, 'src');
       append(alt || source || '');
       if (alt && source && alt !== source) append(` (${source})`);
+      if (source) afterAddress = true;
     } else if (name && BLOCK.test(name)) {
       if (!itemPending || name === 'li') out.push('\n');
       if (name === 'li') {

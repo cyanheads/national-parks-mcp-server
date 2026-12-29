@@ -46,6 +46,21 @@ describe('NPS prose', () => {
       '<a href="/one"><a href="/two">Next</a>',
       'https://www.nps.gov/one Next (https://www.nps.gov/two)',
     ],
+    [
+      '<a href="/pets">Service animals </a>and pets',
+      'Service animals (https://www.nps.gov/pets) and pets',
+    ],
+    [
+      '<a href="/one">One</a><a href="/two">Two</a>',
+      'One (https://www.nps.gov/one) Two (https://www.nps.gov/two)',
+    ],
+    ['<a href="/permit">Apply</a>(free)', 'Apply (https://www.nps.gov/permit) (free)'],
+    ['See <a href="/day"></a>today', 'See https://www.nps.gov/day today'],
+    ['<img alt="Map" src="/map.jpg">Start here', 'Map (https://www.nps.gov/map.jpg) Start here'],
+    [
+      '(<a href="/map">Map</a>), <a href="/a">A</a>/B',
+      '(Map (https://www.nps.gov/map)), A (https://www.nps.gov/a)/B',
+    ],
     ['A<!-- <b>hidden</b> --> B', 'A B'],
     ['A &amp; B\n\n  C', 'A & B\n\n  C'],
     [

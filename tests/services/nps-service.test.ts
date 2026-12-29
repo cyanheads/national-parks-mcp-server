@@ -1002,7 +1002,7 @@ describe('NpsService', () => {
             {
               id: 't2',
               title: 'Orphan activity',
-              shortDescription: 'No park linked.',
+              shortDescription: ' No park linked.\n',
               isReservationRequired: 'false',
               arePetsPermitted: 'false',
               relatedParks: [],
@@ -1013,6 +1013,7 @@ describe('NpsService', () => {
 
       const t = (await service.getThingsToDo({ stateCode: 'ME', limit: 15 }, ctx)).data[0]!;
       expect(t.parkCode).toBeNull();
+      expect(t.shortDescription).toBe('No park linked.');
     });
   });
 

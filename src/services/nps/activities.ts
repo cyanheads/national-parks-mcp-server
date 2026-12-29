@@ -156,7 +156,7 @@ function normalizeThingToDo(t: NpsThingToDoRaw, requested?: ReadonlySet<string>)
     id: t.id ?? '',
     title: t.title ?? '',
     parkCode: emptyToNull((relatedPark ?? t.relatedParks?.[0])?.parkCode),
-    shortDescription: plainText(t.shortDescription),
+    shortDescription: plainText(t.shortDescription).trim(),
     location: emptyToNull(t.location),
     latitude: toFloat(t.latitude),
     longitude: toFloat(t.longitude),

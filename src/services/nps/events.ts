@@ -188,7 +188,7 @@ function normalizeEvent(
     id: e.id ?? e.eventid ?? '',
     title: e.title ?? '',
     parkCode: emptyToNull(e.sitecode),
-    description: plainText(e.description),
+    description: plainText(e.description).trim(),
     location: emptyToNull(e.location),
     dateStart: emptyToNull(e.datestart),
     dateEnd: emptyToNull(e.dateend),
