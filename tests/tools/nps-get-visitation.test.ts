@@ -235,8 +235,9 @@ describe('nps_get_visitation', () => {
     [{ parkCode: ['zion', ' '] }, 'invalid_park_code'],
     [{ parkCode: ['KATM'] }, 'invalid_park_code'],
     [{ ...args, endYear: 2024 }, 'invalid_year_range'],
-    [{ ...args, startYear: 999 }, 'invalid_arguments'],
-    [{ ...args, endYear: 10000 }, 'invalid_arguments'],
+    [{ ...args, startYear: 1978 }, 'invalid_arguments'],
+    [{ ...args, endYear: 9999 }, 'invalid_year_range'],
+    [{ parkCode: ['zion'], startYear: 9999 }, 'invalid_year_range'],
     [{ ...args, endYear: 2025.5 }, 'invalid_arguments'],
   ] as const)('rejects %j before fetching', async (input, reason) => {
     const result = await runToolContract(npsGetVisitation, {
@@ -248,6 +249,28 @@ describe('nps_get_visitation', () => {
     });
     expect(text(result)).toContain(reason);
     expect(http.calls).toHaveLength(0);
+  });
+
+  it('accepts the current year and rejects the next, naming the published span', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-01T00:00:00Z'));
+    respond([]);
+    const current = await runToolContract(npsGetVisitation, {
+      parkCode: ['zion'],
+      startYear: 1979,
+      endYear: 2026,
+    });
+    expect(current.isError).toBeFalsy();
+    const next = await runToolContract(npsGetVisitation, {
+      parkCode: ['zion'],
+      startYear: 2025,
+      endYear: 2027,
+    });
+    expect(next.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_year_range' } },
+    });
+    expect(text(next)).toContain('1979 through 2026');
+    expect(http.calls).toHaveLength(1);
   });
 
   it.each([

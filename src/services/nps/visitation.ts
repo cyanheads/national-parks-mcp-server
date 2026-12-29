@@ -8,6 +8,8 @@ import { requestCancelled, serviceUnavailable } from '@cyanheads/mcp-ts-core/err
 import { fetchWithTimeout, withRetry } from '@cyanheads/mcp-ts-core/utils';
 
 const STATS = 'https://irmaservices.nps.gov/Stats/v1';
+/** NPS publishes no monthly counts for earlier years. */
+export const FIRST_YEAR = 1979;
 const period = z.object({ Year: z.int(), Month: z.int().min(1).max(12) });
 const monthly = period.extend({
   UnitCode: z.string().min(1),
@@ -47,7 +49,7 @@ function invalidResponse() {
 
 /** Publication is national. A park with a reporting gap must not shift the requested year. */
 async function latestYear(ctx: Context, signal: AbortSignal) {
-  for (let year = new Date().getUTCFullYear(); year >= 1979; year--) {
+  for (let year = new Date().getUTCFullYear(); year >= FIRST_YEAR; year--) {
     const result = z.array(period).safeParse(await stats(`total/${year}?format=json`, ctx, signal));
     if (!result.success || result.data.some((r) => r.Year !== year)) throw invalidResponse();
     if (result.data.length) return year;

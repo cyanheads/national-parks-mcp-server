@@ -7,9 +7,9 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { parseParkCode } from '@/mcp-server/tools/park-code.js';
-import { getVisitation } from '@/services/nps/visitation.js';
+import { FIRST_YEAR, getVisitation } from '@/services/nps/visitation.js';
 
-const year = z.int().min(1000).max(9999);
+const year = z.int().min(FIRST_YEAR).max(9999);
 const unit = z.object({
   parkCodes: z
     .array(z.string())
@@ -33,10 +33,12 @@ export const npsGetVisitation = tool('nps_get_visitation', {
       ),
     startYear: year
       .optional()
-      .describe('First calendar year, inclusive (four digits). Alone, selects just this year.'),
+      .describe('First calendar year, inclusive (1979 or later). Alone, selects just this year.'),
     endYear: year
       .optional()
-      .describe('Last calendar year, inclusive (four digits). Alone, selects just this year.'),
+      .describe(
+        'Last calendar year, inclusive, no later than the current year. Alone, selects just this year.',
+      ),
   }),
   output: z.object({
     startYear: year.describe('First year requested, including the national default when applied.'),
@@ -106,8 +108,9 @@ export const npsGetVisitation = tool('nps_get_visitation', {
     {
       reason: 'invalid_year_range',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'startYear is later than endYear.',
-      recovery: 'Set startYear to endYear or an earlier year.',
+      when: 'startYear is later than endYear, or the range ends after the current year.',
+      recovery:
+        'Use years from 1979 through the current year, with startYear no later than endYear.',
     },
   ],
   async handler(input, ctx) {
@@ -117,6 +120,14 @@ export const npsGetVisitation = tool('nps_get_visitation', {
       return code;
     });
     const { startYear, endYear } = input;
+    const currentYear = new Date().getUTCFullYear();
+    const lastYear = endYear ?? startYear;
+    if (lastYear !== undefined && lastYear > currentYear) {
+      throw ctx.fail(
+        'invalid_year_range',
+        `Year ${lastYear} is in the future. Use years from ${FIRST_YEAR} through ${currentYear}.`,
+      );
+    }
     if (startYear !== undefined && endYear !== undefined && startYear > endYear) {
       throw ctx.fail(
         'invalid_year_range',
