@@ -601,14 +601,14 @@ describe('enrichment trailer', () => {
           ? new Response('offline', { status: 404 })
           : Response.json({ total: '1', data: [{ parkCode: 'yell' }] }),
     });
-    for (const args of [
-      { parkCode: 'yell', stateCode: 'UT' },
-      { parkCode: 'yell,yosm' },
-      { parkCode: 'abcd' },
-    ]) {
+    for (const [args, reason] of [
+      [{ parkCode: 'yell', stateCode: 'UT' }, 'No active alerts match parkCode=yell, stateCode=UT'],
+      [{ parkCode: 'yell,yosm' }, 'Unresolved codes: yosm.'],
+      [{ parkCode: 'abcd' }, 'Could not verify park codes abcd.'],
+    ] as const) {
       const result = await run(npsGetAlerts, args);
       expect(allText(result)).not.toContain('nothing closed or hazardous');
-      expect(allText(result)).toMatch(/filter|verif|resolve/i);
+      expect(allText(result)).toContain(reason);
     }
   });
 

@@ -88,8 +88,7 @@ describe('nps_find_parks', () => {
       truncated: true,
     });
     expect(contentText(result)).toContain('Dinosaur Tracks');
-    expect(contentText(result)).toContain('0 miles');
-    expect(contentText(result)).toMatch(/coordinates/i);
+    expect(contentText(result)).toContain('0 miles to the published park coordinates');
     expect(contentText(result)).toContain('start=1');
     const page = await runToolContract(npsFindParks, { ...filters, start: 1 });
     expect(page.structuredContent).toMatchObject({

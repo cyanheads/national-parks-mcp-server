@@ -211,7 +211,7 @@ describe('nps_get_activities', () => {
       expect(result.isError).toBe(true);
       const error = (result.structuredContent as { error: ContractError }).error;
       expect(error.data?.reason).toBe('missing_filter');
-      expect(contentText(result)).toMatch(/Recovery: .*id/);
+      expect(contentText(result)).toMatch(/Recovery: .*pass id alone/);
       expect(getThingsToDo).not.toHaveBeenCalled();
     });
 
