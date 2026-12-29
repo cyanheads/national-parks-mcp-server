@@ -83,7 +83,7 @@ export const npsFindParks = tool('nps_find_parks', {
             parkCode: z
               .string()
               .describe(
-                'Park code — the key for nps_get_park, nps_get_alerts, nps_find_campgrounds, nps_get_activities, nps_find_events (e.g. "yose").',
+                'Park code — the key for nps_get_park, nps_get_alerts, nps_find_campgrounds, nps_get_activities, nps_find_events, nps_find_visitor_centers, nps_get_visitation (e.g. "yose").',
               ),
             fullName: z.string().describe('Full official name (e.g. "Yosemite National Park").'),
             designation: z
@@ -171,7 +171,7 @@ export const npsFindParks = tool('nps_find_parks', {
       .string()
       .optional()
       .describe(
-        'Guidance on the result set: how to broaden a search that matched nothing, the start value for the next page when more parks matched, the way back when start ran past the end, and a best-effort disclosure when an activity, topic, radius or text search could not scan every site.',
+        'Guidance on the result set: how to broaden a search that matched nothing, with available activity or topic names or the nearest site beyond the radius, the sites a radius search excluded for lack of coordinates, the start value for the next page when more parks matched, the way back when start ran past the end, and a best-effort disclosure when an activity, topic, radius or text search could not scan every site.',
       ),
   },
   enrichmentTrailer: {

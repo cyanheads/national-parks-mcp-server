@@ -242,7 +242,7 @@ export const npsFindEvents = tool('nps_find_events', {
       .string()
       .optional()
       .describe(
-        'Guidance on the result set: park codes that did not resolve or could not be verified, how to widen a search that matched nothing, the pageNumber for the next page when more events matched, the way back when pageNumber ran past the end, and a warning when NPS reports errors for the request.',
+        'Guidance on the result set: park codes that did not resolve or could not be verified, a reminder that combined park and state filters match either location, a warning that a past window may be missing dates, how to resume a schedule shortened by maxDates, how to widen a search that matched nothing, the pageNumber for the next page when more events matched, the way back when pageNumber ran past the end, and a warning when NPS reports errors for the request.',
       ),
   },
   enrichmentTrailer: {
