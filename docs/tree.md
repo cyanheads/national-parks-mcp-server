@@ -1,6 +1,6 @@
 # national-parks-mcp-server - Directory Structure
 
-Generated on: 2026-12-29 14:51:50
+Generated on: 2026-12-29 16:02:23
 
 ```text
 national-parks-mcp-server/
@@ -27,6 +27,7 @@ national-parks-mcp-server/
 │   ├── 0.1.x/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
+│   ├── 0.4.x/
 │   └── template.md
 ├── docs/
 │   └── design.md

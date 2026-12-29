@@ -1,6 +1,6 @@
 {
   "name": "national-parks-mcp-server",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Plan US National Park Service trips. Find parks and visitor centers, check fees, alerts and campgrounds, explore activities and events, and compare monthly visits. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",

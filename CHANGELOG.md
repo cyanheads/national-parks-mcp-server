@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-29
+
+Find nearby parks and visitor centers, compare monthly visits, and check seasonal fees and campground facilities. Activity IDs retrieve full descriptions. Event searches show scheduled dates in batches and warn about incomplete history.
+
 ## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-21
 
 Usage reports are opt-in. Park codes accept mixed case and surrounding whitespace, and the trip guide checks campground suitability and scheduled dates.
